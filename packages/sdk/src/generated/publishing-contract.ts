@@ -1189,6 +1189,7 @@ export const PUBLIC_PUBLISHING_CONTRACT = {
           maxImages: 10,
           maxVideos: 10,
           allowMixedMedia: true,
+          maxImageBytes: 10485760,
           maxVideoBytes: 52428800,
           description:
             "Text, or an album of up to 10 photos and/or videos (mixed allowed)",
