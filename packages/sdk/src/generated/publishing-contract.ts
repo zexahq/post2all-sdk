@@ -1698,6 +1698,76 @@ export const PUBLIC_PUBLISHING_CONTRACT = {
         available: true,
       },
     },
+    linkedin_page: {
+      name: "LinkedIn Page",
+      releaseStatus: "coming_soon",
+      capability: {
+        postTypes: {
+          text: true,
+          image: true,
+          video: true,
+        },
+        text: {
+          maxLength: 3000,
+        },
+        media: {
+          maxImages: 20,
+          maxVideos: 1,
+          allowMixedMedia: false,
+          allowedMimeTypes: [
+            "image/gif",
+            "image/jpeg",
+            "image/png",
+            "video/mp4",
+          ],
+          maxVideoBytes: 524288000,
+          altText: {
+            mediaTypes: ["image"],
+            maxLength: 4086,
+          },
+          description:
+            "Up to 20 images or 1 MP4 video (images and video cannot be mixed)",
+        },
+        fields: {
+          caption: {
+            type: "text",
+            valueSource: "free_text",
+            enabled: true,
+            maxLength: 3000,
+          },
+          firstComment: {
+            type: "text",
+            valueSource: "free_text",
+            trim: true,
+            emptyAsUndefined: true,
+            enabled: true,
+            label: "First comment",
+            maxLength: 1250,
+            composerVisible: true,
+            publiclyDiscoverable: true,
+          },
+          firstCommentDelaySeconds: {
+            type: "number",
+            valueSource: "free_text",
+            minValue: 0,
+            maxValue: 86400,
+            integer: true,
+            enabled: true,
+            label: "Delay (seconds)",
+            defaultValue: 0,
+            composerVisible: true,
+            publiclyDiscoverable: true,
+          },
+        },
+        commentAutomation: {
+          available: false,
+          reply: [],
+        },
+      },
+      publishedDeletion: {
+        available: true,
+      },
+    },
   },
   analytics: {
     defaultRangeDays: 30,
@@ -1918,6 +1988,14 @@ export const PUBLIC_PUBLISHING_CONTRACT = {
       slack: {
         name: "Slack",
         releaseStatus: "public",
+        authType: "oauth",
+        connectionType: "oauth",
+        supportsReconnect: true,
+        requiresBrowser: true,
+      },
+      linkedin_page: {
+        name: "LinkedIn Page",
+        releaseStatus: "coming_soon",
         authType: "oauth",
         connectionType: "oauth",
         supportsReconnect: true,

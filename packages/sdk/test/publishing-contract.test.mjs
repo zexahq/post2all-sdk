@@ -314,7 +314,9 @@ test("every public settings field is typed from the contract (valid value accept
   for (const [platform, entry] of Object.entries(
     PUBLIC_PUBLISHING_CONTRACT.platforms,
   )) {
-    const schema = sdkTypes[`${platform}SettingsSchema`];
+    // Exports are camelCase: `linkedin_page` → `linkedinPageSettingsSchema`.
+    const schemaName = `${platform.replace(/_(\w)/g, (_, letter) => letter.toUpperCase())}SettingsSchema`;
+    const schema = sdkTypes[schemaName];
     assert.ok(schema, `${platform} settings schema exists`);
     for (const [name, field] of Object.entries(entry.capability.fields)) {
       assert.ok(field.type, `${platform}.${name} declares a field type`);
