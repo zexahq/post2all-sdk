@@ -1056,7 +1056,7 @@ export const PUBLIC_PUBLISHING_CONTRACT = {
             requiredMessage: "Please add a Dribbble shot title",
             postTypes: ["image"],
             minLength: 1,
-            maxLength: 255,
+            maxLength: 64,
             label: "Shot Title",
           },
           description: {
