@@ -9,6 +9,14 @@ All notable changes to the post2all SDK and CLI are documented here.
 - `createPost()` and `updatePost()` responses include an optional `warnings` array when scheduled posts are projected to fail at publish time because the trial's successful-post limit or the X post allowance runs out. Older SDKs ignore the field.
 - `getUsage()` reads `GET /api/v1/usage`: the trial and X post allowance, what scheduled posts will need, and projected failures. `usageForecastResponseSchema` and the `UsageForecastResponse` type are exported.
 - CLI: `post2all usage`, and `post create` / `post update` print usage warnings after the result.
+- Instagram and Threads settings accept `aiDisclosure` ("Made with AI"). post2all sends Meta's AI label with the post: `is_ai_generated` on Instagram posts, Reels and carousels, `is_made_with_ai` on Threads posts, never on carousel items. Instagram Stories list `aiDisclosure` in `capability.story.unsupportedFields`.
+- Threads publishing schemas expose `capability.text.maxLinks` (5): Threads rejects posts with more different links than that, and bare domains such as `github.com/foo` count as links.
+- `linkedinPageSettingsSchema` and the `LinkedinPageSettings` type for the `linkedin_page` platform, which is listed with `releaseStatus: "coming_soon"` and cannot be connected yet.
+
+### Changed
+
+- Generated publishing contract: Dribbble shot titles are limited to 64 characters (was 255), Telegram photos to 10 MB, and Instagram videos no longer have a 1920 px width cap.
+- README: API limits are per minute and per workspace, and webhooks are available on every plan with API access.
 
 ## 0.4.4 - 2026-11-06
 
