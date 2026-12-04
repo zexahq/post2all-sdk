@@ -2,7 +2,7 @@
 
 All notable changes to the post2all SDK and CLI are documented here.
 
-## Unreleased
+## 0.4.5 - 2026-12-04
 
 ### Added
 
@@ -12,6 +12,10 @@ All notable changes to the post2all SDK and CLI are documented here.
 - Instagram and Threads settings accept `aiDisclosure` ("Made with AI"). post2all sends Meta's AI label with the post: `is_ai_generated` on Instagram posts, Reels and carousels, `is_made_with_ai` on Threads posts, never on carousel items. Instagram Stories list `aiDisclosure` in `capability.story.unsupportedFields`.
 - Threads publishing schemas expose `capability.text.maxLinks` (5): Threads rejects posts with more different links than that, and bare domains such as `github.com/foo` count as links.
 - `linkedinPageSettingsSchema` and the `LinkedinPageSettings` type for the `linkedin_page` platform, which is listed with `releaseStatus: "coming_soon"` and cannot be connected yet.
+
+### Fixed
+
+- `listAccountPlatforms()` and `post2all account platforms` failed with `INVALID_RESPONSE` on 0.4.4 once the API listed the `linkedin_page` platform. This version knows the platform, and the API no longer lists platforms that cannot be connected yet.
 
 ### Changed
 
