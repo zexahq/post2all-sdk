@@ -416,6 +416,7 @@ export const PUBLIC_PUBLISHING_CONTRACT = {
             "trialReelGraduationStrategy",
             "shareToFeed",
             "collaborators",
+            "aiDisclosure",
             "reelAudioId",
             "reelAudioVolume",
             "reelVideoVolume",
@@ -659,6 +660,15 @@ export const PUBLIC_PUBLISHING_CONTRACT = {
             description:
               "Invite up to 3 Instagram accounts to co-author this post. It appears on their profiles once they accept.",
             maxCount: 3,
+            postTypes: ["image", "video"],
+          },
+          aiDisclosure: {
+            type: "boolean",
+            valueSource: "free_text",
+            enabled: true,
+            label: "Made with AI",
+            description:
+              "Tell Instagram this post was made or edited with AI. It shows the AI info label.",
             postTypes: ["image", "video"],
           },
           reelAudioId: {
@@ -994,6 +1004,14 @@ export const PUBLIC_PUBLISHING_CONTRACT = {
             trim: true,
             enabled: true,
             maxLength: 50,
+          },
+          aiDisclosure: {
+            type: "boolean",
+            valueSource: "free_text",
+            enabled: true,
+            label: "Made with AI",
+            description:
+              "Tell Threads this post was made or edited with AI. It shows the AI info label.",
           },
         },
         commentAutomation: {
