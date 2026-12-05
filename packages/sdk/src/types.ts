@@ -63,6 +63,8 @@ type GeneratedField = {
   emptyAsUndefined?: boolean;
   minLength?: number;
   maxLength?: number;
+  /** Characters the platform refuses anywhere in the value (YouTube: `<` and `>`). */
+  disallowedCharacters?: string;
   maxCount?: number;
   maxTotalLength?: number;
   minValue?: number;
@@ -119,7 +121,14 @@ function buildGeneratedFieldSchema(
         stringSchema = stringSchema.min(config.minLength);
       if (config.maxLength !== undefined)
         stringSchema = stringSchema.max(config.maxLength);
-      schema = stringSchema;
+      const disallowed = config.disallowedCharacters;
+      schema = disallowed
+        ? stringSchema.refine(
+            (value) =>
+              ![...disallowed].some((character) => value.includes(character)),
+            `${name} cannot contain ${[...disallowed].join(" or ")}`,
+          )
+        : stringSchema;
     }
   }
   const optional = schema.optional();
@@ -855,6 +864,7 @@ const platformFieldCapabilitySchema = z
     required: z.boolean().optional(),
     minLength: z.number().optional(),
     maxLength: z.number().optional(),
+    disallowedCharacters: z.string().optional(),
     maxCount: z.number().optional(),
     maxTotalLength: z.number().optional(),
     label: z.string().optional(),

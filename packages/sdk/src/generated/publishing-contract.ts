@@ -199,6 +199,7 @@ export const PUBLIC_PUBLISHING_CONTRACT = {
             enabled: true,
             composerVisible: false,
             maxLength: 5000,
+            disallowedCharacters: "<>",
             postTypes: ["video"],
           },
           title: {
@@ -211,12 +212,14 @@ export const PUBLIC_PUBLISHING_CONTRACT = {
             postTypes: ["video"],
             minLength: 1,
             maxLength: 100,
+            disallowedCharacters: "<>",
           },
           description: {
             type: "text",
             valueSource: "free_text",
             enabled: true,
             maxLength: 5000,
+            disallowedCharacters: "<>",
             postTypes: ["video"],
           },
           tags: {
