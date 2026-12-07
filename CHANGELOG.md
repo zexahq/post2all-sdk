@@ -2,6 +2,18 @@
 
 All notable changes to the post2all SDK and CLI are documented here.
 
+## 0.4.6 - 2026-12-07
+
+### Added
+
+- Media items accept `userTags` to tag people on Instagram posts, Reels and carousel items: `media: [{ id, userTags: [{ username, x, y }] }]`. Photo tags need `x` and `y` (0–1 fractions of the original image from its top-left corner); video tags take the username only. Publishing schemas expose `capability.media.userTags` (`mediaTypes`, `positionRequiredFor`, `maxPerPost`, 20 on Instagram) where tagging is available; other destinations and Instagram Stories ignore the tags. Post responses include `userTags` on media when someone is tagged. `mediaUserTagSchema`, `mediaUserTagsSchema` and the `MediaUserTag` type are exported. `updatePost({ media })` replaces the list, so resend `userTags` on items that should keep them.
+- Instagram settings accept `locationId` for accounts connected through Facebook Login: the digits-only ID of a Facebook Page that has an address, on a feed image, Reel or carousel (not a Story). There is no location search yet; set it only when the ID is known.
+- CLI: `--media` items may carry `userTags`.
+
+### Changed
+
+- Settings schemas refuse characters a platform does not allow: YouTube titles and descriptions cannot contain `<` or `>`.
+
 ## 0.4.5 - 2026-12-04
 
 ### Added
