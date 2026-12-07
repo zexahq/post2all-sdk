@@ -225,6 +225,61 @@ test("generated contract exposes per-media alt text without target-level alt tex
   );
 });
 
+test("media items carry tagged people with the API's shape rules", () => {
+  assert.deepEqual(
+    PUBLIC_PUBLISHING_CONTRACT.platforms.instagram.capability.media.userTags,
+    {
+      mediaTypes: ["image", "video"],
+      positionRequiredFor: ["image"],
+      maxPerPost: 20,
+    },
+  );
+  assert.equal(
+    PUBLIC_PUBLISHING_CONTRACT.platforms.instagram.capability.story.media
+      .userTags,
+    undefined,
+  );
+  assert.equal(
+    PUBLIC_PUBLISHING_CONTRACT.platforms.facebook.capability.media.userTags,
+    undefined,
+  );
+
+  assert.deepEqual(
+    postMediaInputSchema.parse({
+      id: "media_1",
+      altText: "A hike",
+      userTags: [{ username: " @NatGeo ", x: 0.32, y: 0.61 }],
+    }),
+    {
+      id: "media_1",
+      altText: "A hike",
+      userTags: [{ username: "natgeo", x: 0.32, y: 0.61 }],
+    },
+  );
+  assert.deepEqual(
+    postMediaInputSchema.parse({
+      url: "https://cdn.example.test/clip.mp4",
+      userTags: [{ username: "nike" }],
+    }).userTags,
+    [{ username: "nike" }],
+  );
+  for (const userTags of [
+    [{ username: "not a username" }],
+    [{ username: "natgeo", x: 0.5 }],
+    [{ username: "natgeo", x: -0.1, y: 0.5 }],
+    [{ username: "natgeo", x: 0.5, y: 0.5, label: "extra" }],
+    [
+      { username: "natgeo", x: 0.1, y: 0.1 },
+      { username: "@natgeo", x: 0.2, y: 0.2 },
+    ],
+  ]) {
+    assert.equal(
+      postMediaInputSchema.safeParse({ id: "media_1", userTags }).success,
+      false,
+    );
+  }
+});
+
 test("generated schemas remain strict and retain dynamic enum validation", () => {
   assert.throws(() => youtubeSettingsSchema.parse({ unknown: true }));
   assert.equal(
@@ -293,6 +348,20 @@ test("public clients can set first comments on every public platform within the 
   }
 });
 
+test("Instagram locationId accepts digits only", () => {
+  const schema = sdkTypes.instagramSettingsSchema;
+  assert.deepEqual(schema.parse({ locationId: " 106078429431815 " }), {
+    locationId: "106078429431815",
+  });
+  assert.throws(() => schema.parse({ locationId: "cafe-123" }));
+  assert.throws(() => schema.parse({ locationName: "Cafe" }));
+  const field =
+    PUBLIC_PUBLISHING_CONTRACT.platforms.instagram.capability.fields.locationId;
+  assert.equal(field.label, "Location ID");
+  assert.equal(field.digitsOnly, true);
+  assert.equal(field.lookup, undefined);
+});
+
 function sampleFor(field) {
   switch (field.type) {
     case "boolean":
@@ -306,7 +375,7 @@ function sampleFor(field) {
     case "enum":
       return { valid: field.options?.[0]?.value ?? "x", wrong: 5 };
     default:
-      return { valid: "text", wrong: 5 };
+      return { valid: field.digitsOnly ? "123" : "text", wrong: 5 };
   }
 }
 

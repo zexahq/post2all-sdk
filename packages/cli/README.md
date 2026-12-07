@@ -52,9 +52,9 @@ post2all account publishing-options acc_instagram --audio-search lofi
 post2all account publishing-options acc_instagram --audio-search --audio-type original_sound
 ```
 
-Call `constraints` once before composing to load every platform limit and connected-account text override. Use the returned account ID and platform when constructing targets. Per-account publishing options are only needed for dynamic choices such as Discord channels and TikTok privacy levels, or for lookups such as Instagram Reel audio: `--audio-search [query]` lists tracks (trending without a query) for accounts connected through Facebook, and the returned `reelAudioId` goes in the target settings of a single-video Reel.
+Call `constraints` once before composing to load every platform limit and connected-account text override. Use the returned account ID and platform when constructing targets. Per-account publishing options are only needed for dynamic choices such as Discord channels and TikTok privacy levels, or for lookups such as Instagram Reel audio: `--audio-search [query]` lists tracks (trending without a query) for accounts connected through Facebook, and the returned `reelAudioId` goes in the target settings of a single-video Reel. The same accounts accept an optional `locationId` (the digits-only ID of a Facebook Page with an address) on an Instagram image post, Reel, or carousel; there is no location search, so set it only when the ID is known.
 
-Treat publishing options as the source of truth for text, media, and field constraints. Limits can be account-specific—for example, X paid tiers receive a different text limit. Do not pass `--type`. Composition is inferred from attached media; mixed image/video is allowed only when platform `media.allowMixedMedia` is true. When `capability.media.altText` is present, use `--media` to set optional alt text on each media item. X intentionally does not expose that capability.
+Treat publishing options as the source of truth for text, media, and field constraints. Limits can be account-specific—for example, X paid tiers receive a different text limit. Do not pass `--type`. Composition is inferred from attached media; mixed image/video is allowed only when platform `media.allowMixedMedia` is true. When `capability.media.altText` is present, use `--media` to set optional alt text on each media item. X intentionally does not expose that capability. When `capability.media.userTags` is present (Instagram posts and Reels), `--media` items may also tag people, for example `[{"id":"media_123","userTags":[{"username":"natgeo","x":0.32,"y":0.61}]}]`. Photo tags need `x` and `y` (0–1 fractions of the original image); video tags take the username only; up to 20 per post.
 
 Mastodon settings are `caption`, `mastodonVisibility` (`public`, `unlisted` for quiet public, or `private` for followers only; defaults to `public`), `contentWarning`, and `sensitive` (blurs attached media; image and video posts only). Each server sets its own character limit (500 by default, which the schema reports per account in `capability.text.maxLength`); links count as 23 characters and the content warning counts toward the limit. Attach up to 4 images (8 MB each) or 1 video (40 MB); images and video cannot be mixed. Published-post deletion is available for Mastodon targets.
 
@@ -319,14 +319,14 @@ post2all automation delete <automationId>
 
 ## Main flags
 
-| Flag                   | Description                                                                                     |
-| ---------------------- | ----------------------------------------------------------------------------------------------- |
-| `--targets <json>`     | `PostTarget[]` containing `platform`, `accountId`, and platform-specific `settings`             |
-| `--delivery <mode>`    | `draft`, `now`, or `scheduled`                                                                  |
-| `--scheduled-at <iso>` | Required for scheduled delivery; must include `Z` or an explicit offset                         |
-| `--media <json>`       | Preferred media array with managed `id` or public HTTPS `url`, plus optional per-item `altText` |
-| `--media-ids <ids>`    | Deprecated compatibility input for comma-separated IDs from `media upload`                      |
-| `--json`               | Return machine-readable JSON                                                                    |
+| Flag                   | Description                                                                                                    |
+| ---------------------- | -------------------------------------------------------------------------------------------------------------- |
+| `--targets <json>`     | `PostTarget[]` containing `platform`, `accountId`, and platform-specific `settings`                            |
+| `--delivery <mode>`    | `draft`, `now`, or `scheduled`                                                                                 |
+| `--scheduled-at <iso>` | Required for scheduled delivery; must include `Z` or an explicit offset                                        |
+| `--media <json>`       | Preferred media array with managed `id` or public HTTPS `url`, plus optional per-item `altText` and `userTags` |
+| `--media-ids <ids>`    | Deprecated compatibility input for comma-separated IDs from `media upload`                                     |
+| `--json`               | Return machine-readable JSON                                                                                   |
 
 `--status` remains as a deprecated alias for `draft`, `scheduled`, and `publish_now`; new integrations should use `--delivery`. Direct `url` media remains caller-managed and must stay reachable until publishing/retries complete. Do not send `--media` and `--media-ids` together.
 

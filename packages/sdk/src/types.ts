@@ -65,6 +65,8 @@ type GeneratedField = {
   maxLength?: number;
   /** Characters the platform refuses anywhere in the value (YouTube: `<` and `>`). */
   disallowedCharacters?: string;
+  /** The value must be ASCII digits only (a numeric provider ID kept as a string). */
+  digitsOnly?: boolean;
   maxCount?: number;
   maxTotalLength?: number;
   minValue?: number;
@@ -121,6 +123,12 @@ function buildGeneratedFieldSchema(
         stringSchema = stringSchema.min(config.minLength);
       if (config.maxLength !== undefined)
         stringSchema = stringSchema.max(config.maxLength);
+      if (config.digitsOnly) {
+        stringSchema = stringSchema.regex(
+          /^\d*$/,
+          `${name} must contain digits only`,
+        );
+      }
       const disallowed = config.disallowedCharacters;
       schema = disallowed
         ? stringSchema.refine(
@@ -276,12 +284,63 @@ const publicHttpsMediaUrlSchema = z
     message: "Media URLs must use HTTPS",
   });
 
+const userTagCoordinateSchema = z.number().finite().min(0).max(1);
+
+/**
+ * One person tagged on a media item (Instagram posts, Reels and carousel items; other
+ * destinations ignore tags). `x` and `y` are 0–1 fractions of the original image from its
+ * top-left corner, sent together. Photos need them; videos take the username only. The
+ * per-post limit is `capability.media.userTags.maxPerPost` from the publishing schema.
+ */
+export const mediaUserTagSchema = z
+  .object({
+    username: z.preprocess(
+      (value) =>
+        typeof value === "string"
+          ? value.trim().replace(/^@+/, "").toLowerCase()
+          : value,
+      z.string().regex(/^[a-z0-9._]{1,30}$/, {
+        message:
+          "Use an Instagram username: up to 30 letters, numbers, periods or underscores",
+      }),
+    ),
+    x: userTagCoordinateSchema.optional(),
+    y: userTagCoordinateSchema.optional(),
+  })
+  .strict()
+  .superRefine((tag, ctx) => {
+    if ((tag.x === undefined) !== (tag.y === undefined)) {
+      ctx.addIssue({
+        code: "custom",
+        path: [tag.x === undefined ? "x" : "y"],
+        message: "Send x and y together, or neither",
+      });
+    }
+  });
+
+export const mediaUserTagsSchema = z
+  .array(mediaUserTagSchema)
+  .superRefine((tags, ctx) => {
+    const seen = new Set<string>();
+    for (const [index, tag] of tags.entries()) {
+      if (seen.has(tag.username)) {
+        ctx.addIssue({
+          code: "custom",
+          path: [index, "username"],
+          message: `@${tag.username} is tagged more than once on this media item`,
+        });
+      }
+      seen.add(tag.username);
+    }
+  });
+
 export const postMediaInputSchema = z.union([
   z
     .object({
       id: z.string().min(1),
       url: z.never().optional(),
       altText: z.string().optional(),
+      userTags: mediaUserTagsSchema.optional(),
     })
     .strict(),
   z
@@ -289,6 +348,7 @@ export const postMediaInputSchema = z.union([
       id: z.never().optional(),
       url: publicHttpsMediaUrlSchema,
       altText: z.string().optional(),
+      userTags: mediaUserTagsSchema.optional(),
     })
     .strict(),
 ]);
@@ -865,6 +925,7 @@ const platformFieldCapabilitySchema = z
     minLength: z.number().optional(),
     maxLength: z.number().optional(),
     disallowedCharacters: z.string().optional(),
+    digitsOnly: z.boolean().optional(),
     maxCount: z.number().optional(),
     maxTotalLength: z.number().optional(),
     label: z.string().optional(),
@@ -905,6 +966,14 @@ const platformMediaCapabilitySchema = z
       .object({
         mediaTypes: z.array(z.enum(["image", "video"])),
         maxLength: z.number(),
+      })
+      .optional(),
+    /** Present when media items may carry `userTags` (Instagram posts and Reels). */
+    userTags: z
+      .object({
+        mediaTypes: z.array(z.enum(["image", "video"])),
+        positionRequiredFor: z.array(z.enum(["image", "video"])),
+        maxPerPost: z.number(),
       })
       .optional(),
     description: z.string(),
@@ -1183,6 +1252,16 @@ export const postMediaSchema = z
     url: z.string().optional(),
     key: z.string().optional(),
     altText: z.string().optional(),
+    /** People tagged on this item, positioned on the original image. Omitted when none. */
+    userTags: z
+      .array(
+        z.object({
+          username: z.string(),
+          x: z.number().optional(),
+          y: z.number().optional(),
+        }),
+      )
+      .optional(),
     thumbnail: z.string().optional(),
     thumbnailUrl: z.string().optional(),
     thumbnailTimestamp: z.number().optional(),
@@ -1387,6 +1466,7 @@ export type PostType = z.infer<typeof postTypeSchema>;
 export type PostStatus = z.infer<typeof postStatusSchema>;
 export type Delivery = z.infer<typeof deliverySchema>;
 export type PostMediaInput = z.infer<typeof postMediaInputSchema>;
+export type MediaUserTag = z.infer<typeof mediaUserTagSchema>;
 export type TwitterSettings = z.infer<typeof twitterSettingsSchema>;
 export type LinkedinSettings = z.infer<typeof linkedinSettingsSchema>;
 export type YoutubeSettings = z.infer<typeof youtubeSettingsSchema>;

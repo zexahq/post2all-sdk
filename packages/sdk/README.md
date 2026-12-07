@@ -224,11 +224,13 @@ const track = audio.accounts[0]?.reelAudio?.[0];
 // { reelAudioId: track.id, reelAudioVolume: 80, reelVideoVolume: 20 }
 ```
 
-Instagram `collaborators` takes up to 3 usernames to invite as co-authors on feed images, Reels, and carousels. Facebook video posts accept an optional `title`. Accounts connected through Instagram Login cannot add Reel audio; a post that sets it is rejected.
+The same accounts accept an optional `locationId` on a feed image, Reel, or carousel (not a Story): the digits-only ID of a Facebook Page that has an address, found on that Page under About → Page transparency → Page ID. There is no location search; set it only when you know the ID.
+
+Instagram `collaborators` takes up to 3 usernames to invite as co-authors on feed images, Reels, and carousels. Facebook video posts accept an optional `title`. Accounts connected through Instagram Login cannot add Reel audio or a location; a post that sets either is rejected.
 
 `capability` is the authoritative, account-specific constraint set. Read it before composing or validating a post instead of hard-coding platform limits. For example, an X account's `capability.text.maxLength` reflects whether that account is Free, Basic, Premium, or Premium+.
 
-Do not send a fixed post type. Composition is inferred from attached media. Mixed image/video is allowed only when platform `media.allowMixedMedia` is true. When `capability.media.altText` is present, each attached media item may include its own `altText`; use the returned media types and maximum length. X intentionally does not expose media alt text.
+Do not send a fixed post type. Composition is inferred from attached media. Mixed image/video is allowed only when platform `media.allowMixedMedia` is true. When `capability.media.altText` is present, each attached media item may include its own `altText`; use the returned media types and maximum length. X intentionally does not expose media alt text. When `capability.media.userTags` is present (Instagram posts and Reels), media items may also carry `userTags: [{ username, x, y }]`: photo tags need `x` and `y` (0–1 fractions of the original image from its top-left corner), video tags take the username only, and a post carries at most `maxPerPost` tags. Other destinations and Instagram Stories ignore them. `updatePost({ media })` replaces the list, so resend `userTags` on items that should keep them.
 
 Mastodon settings are `caption`, `mastodonVisibility` (`public`, `unlisted` for quiet public, or `private` for followers only; defaults to `public`), `contentWarning`, and `sensitive` (blurs attached media; image and video posts only). Each server sets its own character limit (500 by default, which the schema reports per account in `capability.text.maxLength`); links count as 23 characters and the content warning counts toward the limit. Attach up to 4 images (8 MB each) or 1 video (40 MB); images and video cannot be mixed. Published-post deletion is available for Mastodon targets.
 

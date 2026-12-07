@@ -375,6 +375,11 @@ export const PUBLIC_PUBLISHING_CONTRACT = {
             mediaTypes: ["image"],
             maxLength: 1000,
           },
+          userTags: {
+            mediaTypes: ["image", "video"],
+            positionRequiredFor: ["image"],
+            maxPerPost: 20,
+          },
           description:
             "1–10 media items: images, videos, or a mix (single video publishes as a Reel; 2+ items as a carousel)",
         },
@@ -422,9 +427,10 @@ export const PUBLIC_PUBLISHING_CONTRACT = {
             "reelAudioId",
             "reelAudioVolume",
             "reelVideoVolume",
+            "locationId",
           ],
           description:
-            "Publishes one image or video as a 24-hour Story. Stories do not show the post text, first comments, or alt text.",
+            "Publishes one image or video as a 24-hour Story. Stories do not show the post text, first comments, alt text, or tagged people.",
         },
         fields: {
           placement: {
@@ -708,6 +714,18 @@ export const PUBLIC_PUBLISHING_CONTRACT = {
             description: "1–100. Defaults to 100.",
             postTypes: ["video"],
             composerVisible: false,
+          },
+          locationId: {
+            type: "text",
+            valueSource: "free_text",
+            trim: true,
+            emptyAsUndefined: true,
+            digitsOnly: true,
+            enabled: true,
+            label: "Location ID",
+            description:
+              "ID of a Facebook Page that has a physical address (Instagram's location). Find it on the place's Facebook Page under About → Page transparency → Page ID.",
+            postTypes: ["image", "video"],
           },
         },
         commentAutomation: {
