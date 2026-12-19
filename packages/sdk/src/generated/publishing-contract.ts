@@ -28,6 +28,7 @@ export const PUBLIC_PUBLISHING_CONTRACT = {
           ],
           maxImageBytes: 5242880,
           maxVideoBytes: 536870912,
+          allowedVideoCodecs: ["h264"],
           description:
             "Up to 4 images or 1 video (images and video cannot be mixed)",
         },

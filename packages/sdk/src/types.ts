@@ -956,6 +956,8 @@ const platformMediaCapabilitySchema = z
     maxItems: z.number().optional(),
     allowMixedMedia: z.boolean().optional(),
     allowedMimeTypes: z.array(z.string()).optional(),
+    /** Video codecs the platform processes, such as `h264` on X. Absent means any. */
+    allowedVideoCodecs: z.array(z.string()).optional(),
     maxImageBytes: z.number().optional(),
     maxVideoBytes: z.number().optional(),
     maxTotalBytes: z.number().optional(),
