@@ -1207,3 +1207,105 @@ test("comment automation inputs are validated from the generated Instagram field
   await assert.rejects(() => client.getCommentAutomation(""));
   assert.equal(requests, 0);
 });
+
+test("automations on all posts: scope, left-out posts, and older responses", async () => {
+  const calls = [];
+  const accountAutomation = commentAutomationFixture({
+    scope: "account",
+    excludedPosts: [
+      {
+        platformPostId: "17890000000000009",
+        url: null,
+        caption: null,
+        mediaType: null,
+        thumbnailUrl: null,
+      },
+    ],
+    post: {
+      platformPostId: null,
+      url: null,
+      origin: "instagram",
+      publishedAt: null,
+      caption: null,
+      mediaType: null,
+      thumbnailUrl: null,
+      postId: null,
+      postAccountId: null,
+    },
+  });
+  const client = new Post2allClient({
+    apiKey: "amp_test",
+    baseUrl: "https://example.test/api/v1",
+    fetchImplementation: async (url, init) => {
+      calls.push({
+        url: String(url),
+        method: init?.method ?? "GET",
+        body: init?.body ? JSON.parse(init.body) : undefined,
+      });
+      if (init?.method === "POST") {
+        return Response.json(
+          { automation: accountAutomation, warnings: [], created: true },
+          { status: 201 },
+        );
+      }
+      if (init?.method === "PATCH") {
+        return Response.json({ automation: accountAutomation, warnings: [] });
+      }
+      // A response from an API that predates scope still parses.
+      return Response.json({
+        automations: [commentAutomationFixture()],
+        pagination: { hasMore: false, nextCursor: null },
+      });
+    },
+  });
+
+  const created = await client.createCommentAutomation({
+    accountId: "account-1",
+    scope: "account",
+    excludedPostIds: ["17890000000000009"],
+    settings: { instagramCommentHookKeywords: ["guide"] },
+  });
+  await client.updateCommentAutomation("automation-1", { excludedPostIds: [] });
+  const list = await client.listCommentAutomations({ scope: "account" });
+
+  assert.deepEqual(calls[0].body, {
+    accountId: "account-1",
+    scope: "account",
+    excludedPostIds: ["17890000000000009"],
+    settings: { instagramCommentHookKeywords: ["guide"] },
+  });
+  assert.deepEqual(calls[1].body, { excludedPostIds: [] });
+  assert.equal(
+    calls[2].url,
+    "https://example.test/api/v1/comment-automations?scope=account",
+  );
+  assert.equal(created.automation.scope, "account");
+  assert.equal(created.automation.excludedPosts.length, 1);
+  assert.equal(list.automations[0].scope, "post");
+  assert.deepEqual(list.automations[0].excludedPosts, []);
+
+  for (const invalid of [
+    { accountId: "account-1", settings: {} },
+    {
+      accountId: "account-1",
+      scope: "account",
+      platformPostId: "1789",
+      settings: {},
+    },
+    {
+      accountId: "account-1",
+      platformPostId: "1789",
+      excludedPostIds: ["1790"],
+      settings: {},
+    },
+    {
+      accountId: "account-1",
+      scope: "account",
+      excludedPostIds: Array.from({ length: 51 }, (_, i) => `p${i}`),
+      settings: {},
+    },
+  ]) {
+    await assert.rejects(() => client.createCommentAutomation(invalid));
+  }
+  assert.equal(calls.length, 3);
+});

@@ -341,7 +341,11 @@ const { deliveries } = await client.listCommentAutomationDeliveries(
 );
 ```
 
-Creating on a post that already has an automation updates it and returns `created: false`. `status` is `on`, `paused`, `needs_attention` (post2all paused it; see `pausedReason`), or `waiting`. Instagram accepts one private reply per comment and only within 7 days of the comment, so only new comments are answered.
+Creating on a post that already has an automation updates it and returns `created: false`.
+
+For every post of the account, including posts published later or outside post2all, pass `scope: "account"` without `platformPostId`. It needs keywords (`instagramCommentHookMatchMode: "any"` is refused), an account can hold up to 25, and `excludedPostIds` leaves up to 50 posts out (`updateCommentAutomation(id, { excludedPostIds })` replaces the list). A post's own automation is checked first; among automations on all posts the oldest matching one replies. Each person gets the DM once per post. Responses carry `scope` and `excludedPosts`; `post` fields are null for `scope: "account"`. Filter with `listCommentAutomations({ scope: "account" })`.
+
+`status` is `on`, `paused`, `needs_attention` (post2all paused it; see `pausedReason`), or `waiting`. Instagram accepts one private reply per comment and only within 7 days of the comment, so only new comments are answered.
 
 ## Credit billing and publishing capacity
 
@@ -529,9 +533,9 @@ const { media } = await client.uploadMediaFromUrl(
 - `deletePost(postId)` — removes the post from post2all; already-published social content remains live
 - `cancelPost(postId)`
 - `listCommentAutomations(input?)`
-- `createCommentAutomation(input, options?)` — comment-to-DM automation on an existing Instagram post
+- `createCommentAutomation(input, options?)` — comment-to-DM automation on an existing Instagram post, or on all posts with `scope: "account"`
 - `getCommentAutomation(automationId)`
-- `updateCommentAutomation(automationId, input)` — rules and/or `enabled` (pause/resume)
+- `updateCommentAutomation(automationId, input)` — rules, `enabled` (pause/resume), and `excludedPostIds`
 - `deleteCommentAutomation(automationId)`
 - `listCommentAutomationDeliveries(automationId, input?)`
 

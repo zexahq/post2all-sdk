@@ -880,7 +880,8 @@ export class Post2allClient {
   }
 
   /**
-   * List comment automations (comment → DM and/or public reply on one Instagram post).
+   * List comment automations (comment → DM and/or public reply on one Instagram post, or on all
+   * posts of an account with `scope: "account"`).
    * A client scoped with `forProfile()` lists only that profile's accounts.
    */
   public async listCommentAutomations(
@@ -892,6 +893,7 @@ export class Post2allClient {
     if (input.enabled !== undefined)
       query.set("enabled", String(input.enabled));
     if (input.status !== undefined) query.set("status", input.status);
+    if (input.scope !== undefined) query.set("scope", input.scope);
     if (input.cursor !== undefined) query.set("cursor", input.cursor);
     if (input.limit !== undefined) query.set("limit", String(input.limit));
     const suffix = query.size > 0 ? `?${query.toString()}` : "";
@@ -901,7 +903,8 @@ export class Post2allClient {
 
   /**
    * Create a comment automation on an existing Instagram post, published through post2all or
-   * not. If the post already has one in this workspace it is updated (`created: false`).
+   * not. If the post already has one in this workspace it is updated (`created: false`). With
+   * `scope: "account"` it runs on every post of the account instead (keywords only, always new).
    */
   public async createCommentAutomation(
     input: CreateCommentAutomationInput,
@@ -931,7 +934,10 @@ export class Post2allClient {
     return this.parseJson(response, getCommentAutomationResponseSchema);
   }
 
-  /** Change rules (merged over the stored ones) and/or pause (`enabled: false`) or resume. */
+  /**
+   * Change rules (merged over the stored ones), pause (`enabled: false`) or resume, and for
+   * automations on all posts replace the posts left out (`excludedPostIds`).
+   */
   public async updateCommentAutomation(
     automationId: string,
     input: UpdateCommentAutomationInput,

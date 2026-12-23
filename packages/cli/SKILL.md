@@ -225,6 +225,8 @@ post2all automation create --account <accountId> --post-id <instagramPostId> \
 post2all automation get <automationId> --json
 ```
 
+To cover every post of the account (old, new, and published outside post2all), use `--all-posts` instead of `--post-id`, with at least one `--keyword` and optional `--exclude-post <id>` (up to 50). Up to 25 per account; a post's own automation is checked first, then the oldest matching automation on all posts. `automation list --scope account` lists them.
+
 Pause with `automation update <id> --disable`, resume with `--enable`, remove with `automation delete <id>`; each changes live behavior, so confirm first. Instagram allows one private DM per comment and only within 7 days of the comment, so only new comments after creation are answered.
 
 ## Status filters

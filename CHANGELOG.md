@@ -2,6 +2,15 @@
 
 All notable changes to the post2all SDK and CLI are documented here.
 
+## 0.4.7 - 2026-12-23
+
+### Added
+
+- Comment automations on all posts: `createCommentAutomation({ accountId, scope: "account", excludedPostIds?, settings })` answers matching comments on every feed post, carousel and Reel of the account, including posts published later and outside post2all. It needs keywords (`instagramCommentHookMatchMode: "any"` is refused); an account can hold up to 25, and `excludedPostIds` leaves up to 50 posts out. A post's own automation is checked first; among automations on all posts the oldest matching one replies. Each person gets the DM once per post. Without `scope`, requests behave as before.
+- `updateCommentAutomation(id, { excludedPostIds })` replaces the posts left out. `listCommentAutomations({ scope })` filters by `post` or `account`.
+- Automations carry `scope` and `excludedPosts`; deliveries carry `platformPostId`. Responses from an API without these fields parse with `scope: "post"`, `excludedPosts: []` and `platformPostId: null`. `commentAutomationScopeSchema`, `commentAutomationExcludedPostSchema`, `COMMENT_AUTOMATION_MAX_EXCLUDED_POSTS` and the `CommentAutomationScope` and `CommentAutomationExcludedPost` types are exported.
+- CLI: `automation create --all-posts [--exclude-post <id>...]`, `automation list --scope post|account`, and `automation update --exclude-post <id>...` / `--no-excluded-posts`.
+
 ## 0.4.6 - 2026-12-07
 
 ### Added

@@ -9,6 +9,7 @@ import {
   Post2allApiError,
   Post2allClient,
   analyticsSortBySchema,
+  commentAutomationScopeSchema,
   commentAutomationStatusSchema,
   type CommentAutomation,
   type CommentAutomationSettingsInput,
@@ -145,12 +146,16 @@ type AutomationCreateOptions = AutomationSettingsOptions & {
   account: string;
   postId?: string;
   postUrl?: string;
+  allPosts?: boolean;
+  excludePost?: string[];
   idempotencyKey?: string;
   json?: boolean;
 };
 type AutomationUpdateOptions = AutomationSettingsOptions & {
   enable?: boolean;
   disable?: boolean;
+  excludePost?: string[];
+  excludedPosts?: boolean;
   json?: boolean;
 };
 type AutomationListOptions = {
@@ -158,6 +163,7 @@ type AutomationListOptions = {
   enabled?: boolean;
   disabled?: boolean;
   status?: string;
+  scope?: string;
   cursor?: string;
   limit?: string;
   json?: boolean;
@@ -1854,7 +1860,12 @@ function automationRow(automation: CommentAutomation) {
     id: automation.id,
     status: automation.status,
     account: automation.account.username ?? automation.account.id ?? "—",
-    post: automation.post.url ?? automation.post.platformPostId ?? "—",
+    post:
+      automation.scope === "account"
+        ? automation.excludedPosts.length > 0
+          ? `All posts except ${automation.excludedPosts.length}`
+          : "All posts"
+        : (automation.post.url ?? automation.post.platformPostId ?? "—"),
     trigger:
       settings.instagramCommentHookMatchMode === "any"
         ? "any comment"
@@ -1881,7 +1892,7 @@ function printAutomationWrite(
 const automationCommand = program
   .command("automation")
   .description(
-    "Manage Instagram comment automations (auto DM and public replies on an existing post)",
+    "Manage Instagram comment automations (auto DM and public replies on one post or on all posts)",
   );
 
 automationCommand
@@ -1894,6 +1905,10 @@ automationCommand
     "--status <status>",
     `Filter by ${commentAutomationStatusSchema.options.join(", ")}`,
   )
+  .option(
+    "--scope <scope>",
+    "post (automations on one post) or account (automations on all posts)",
+  )
   .option("--cursor <cursor>", "Pagination cursor")
   .option("--limit <limit>", "Items per page (maximum 100)")
   .option("--json", "Output JSON")
@@ -1901,6 +1916,12 @@ automationCommand
     try {
       if (options.enabled && options.disabled) {
         throw new Error("Use either --enabled or --disabled, not both.");
+      }
+      if (
+        options.scope !== undefined &&
+        !commentAutomationScopeSchema.safeParse(options.scope).success
+      ) {
+        throw new Error("--scope must be post or account.");
       }
       const client = await createClient(program.opts<RootOptions>());
       const response = await client.listCommentAutomations({
@@ -1914,6 +1935,11 @@ automationCommand
               status: options.status as NonNullable<
                 Parameters<Post2allClient["listCommentAutomations"]>[0]
               >["status"],
+            }
+          : {}),
+        ...(options.scope !== undefined
+          ? {
+              scope: commentAutomationScopeSchema.parse(options.scope),
             }
           : {}),
         ...(options.cursor !== undefined ? { cursor: options.cursor } : {}),
@@ -1972,6 +1998,11 @@ automationCommand
           `Public reply: ${settings.instagramCommentHookPublicReplyMessage ?? ""}`,
         );
       }
+      if (automation.excludedPosts.length > 0) {
+        console.log(
+          `Left out: ${automation.excludedPosts.map((post) => post.url ?? post.platformPostId).join(", ")}`,
+        );
+      }
       console.log("Recent deliveries:");
       printOutput(deliveryRows(deliveries.deliveries));
     } catch (error) {
@@ -2002,7 +2033,7 @@ addAutomationSettingsOptions(
   automationCommand
     .command("create")
     .description(
-      "Create an automation on an existing Instagram post (published through post2all or not)",
+      "Create an automation on an existing Instagram post (published through post2all or not), or on all posts with --all-posts",
     )
     .requiredOption("--account <accountId>", "Instagram social account ID")
     .option("--post-id <platformPostId>", "Instagram post id")
@@ -2010,25 +2041,51 @@ addAutomationSettingsOptions(
       "--post-url <url>",
       "Instagram post link; resolved through the account's post listing",
     )
+    .option(
+      "--all-posts",
+      "Run on every post of the account, including new ones (keywords only)",
+    )
+    .option(
+      "--exclude-post <platformPostId>",
+      "With --all-posts: leave this post out (repeatable or comma-separated)",
+      collectValues,
+    )
     .option("--idempotency-key <key>", "Idempotency-Key for safe retries")
     .option("--json", "Output JSON"),
 ).action(async (options: AutomationCreateOptions) => {
   try {
-    if (Boolean(options.postId) === Boolean(options.postUrl)) {
-      throw new Error("Pass exactly one of --post-id or --post-url.");
+    const targets = [options.postId, options.postUrl, options.allPosts].filter(
+      Boolean,
+    ).length;
+    if (targets !== 1) {
+      throw new Error(
+        "Pass exactly one of --post-id, --post-url, or --all-posts.",
+      );
+    }
+    if (options.excludePost && !options.allPosts) {
+      throw new Error("--exclude-post only works with --all-posts.");
     }
     const client = await createClient(program.opts<RootOptions>());
-    const platformPostId =
-      options.postId ??
-      (await resolvePlatformPostIdFromUrl(
-        client,
-        options.account,
-        options.postUrl!,
-      ));
+    const target = options.allPosts
+      ? {
+          scope: "account" as const,
+          ...(options.excludePost
+            ? { excludedPostIds: options.excludePost.flatMap(parseCsv) }
+            : {}),
+        }
+      : {
+          platformPostId:
+            options.postId ??
+            (await resolvePlatformPostIdFromUrl(
+              client,
+              options.account,
+              options.postUrl!,
+            )),
+        };
     const result = await client.createCommentAutomation(
       {
         accountId: options.account,
-        platformPostId,
+        ...target,
         settings: automationSettings(options),
       },
       options.idempotencyKey ? { idempotencyKey: options.idempotencyKey } : {},
@@ -2055,11 +2112,25 @@ addAutomationSettingsOptions(
     .argument("<automationId>", "Comment automation ID")
     .option("--enable", "Turn the automation on (also clears a system pause)")
     .option("--disable", "Pause the automation")
+    .option(
+      "--exclude-post <platformPostId>",
+      "Automations on all posts: posts to leave out; replaces the list (repeatable)",
+      collectValues,
+    )
+    .option(
+      "--no-excluded-posts",
+      "Automations on all posts: leave no posts out",
+    )
     .option("--json", "Output JSON"),
 ).action(async (automationId: string, options: AutomationUpdateOptions) => {
   try {
     if (options.enable && options.disable) {
       throw new Error("Use either --enable or --disable, not both.");
+    }
+    // Commander turns --no-excluded-posts into `excludedPosts: false`.
+    const clearExcluded = options.excludedPosts === false;
+    if (clearExcluded && options.excludePost) {
+      throw new Error("Use either --exclude-post or --no-excluded-posts.");
     }
     const settings = automationSettings(options);
     const client = await createClient(program.opts<RootOptions>());
@@ -2067,6 +2138,10 @@ addAutomationSettingsOptions(
       ...(Object.keys(settings).length > 0 ? { settings } : {}),
       ...(options.enable ? { enabled: true } : {}),
       ...(options.disable ? { enabled: false } : {}),
+      ...(options.excludePost
+        ? { excludedPostIds: options.excludePost.flatMap(parseCsv) }
+        : {}),
+      ...(clearExcluded ? { excludedPostIds: [] } : {}),
     });
     if (options.json) {
       console.log(JSON.stringify(result, null, 2));

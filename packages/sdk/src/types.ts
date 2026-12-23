@@ -1680,14 +1680,27 @@ export const commentAutomationStatusSchema = z.enum([
   "waiting",
 ]);
 
+/**
+ * `post`: one Instagram post (the default). `account`: every post of the account, old and new,
+ * keywords only.
+ */
+export const commentAutomationScopeSchema = z.enum(["post", "account"]);
+
+/** Most posts an automation on all posts can leave out. */
+export const COMMENT_AUTOMATION_MAX_EXCLUDED_POSTS = 50;
+
 const commentAutomationCursorSchema = z.string().min(1).max(512);
 const commentAutomationLimitSchema = z.number().int().min(1).max(100);
+const commentAutomationExcludedPostIdsSchema = z
+  .array(z.string().trim().min(1))
+  .max(COMMENT_AUTOMATION_MAX_EXCLUDED_POSTS);
 
 export const listCommentAutomationsInputSchema = z
   .object({
     accountId: z.string().min(1).optional(),
     enabled: z.boolean().optional(),
     status: commentAutomationStatusSchema.optional(),
+    scope: commentAutomationScopeSchema.optional(),
     cursor: commentAutomationCursorSchema.optional(),
     limit: commentAutomationLimitSchema.optional(),
   })
@@ -1696,22 +1709,58 @@ export const listCommentAutomationsInputSchema = z
 export const createCommentAutomationInputSchema = z
   .object({
     accountId: z.string().min(1),
-    /** The id Instagram assigned to the post. */
-    platformPostId: z.string().trim().min(1),
+    /**
+     * `post` (default): the post in `platformPostId`. `account`: every post of the account,
+     * keywords only; leave out `platformPostId`.
+     */
+    scope: commentAutomationScopeSchema.optional(),
+    /** The id Instagram assigned to the post. Required unless `scope` is `account`. */
+    platformPostId: z.string().trim().min(1).optional(),
+    /** `scope: "account"` only: Instagram post ids to leave out, up to 50. */
+    excludedPostIds: commentAutomationExcludedPostIdsSchema.optional(),
     settings: commentAutomationSettingsInputSchema,
   })
-  .strict();
+  .strict()
+  .superRefine((value, ctx) => {
+    const scope = value.scope ?? "post";
+    if (scope === "post" && !value.platformPostId) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["platformPostId"],
+        message: "platformPostId is required unless scope is account.",
+      });
+    }
+    if (scope === "account" && value.platformPostId) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["platformPostId"],
+        message: "Leave out platformPostId when scope is account.",
+      });
+    }
+    if (scope === "post" && value.excludedPostIds !== undefined) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["excludedPostIds"],
+        message: "excludedPostIds is only for scope account.",
+      });
+    }
+  });
 
 export const updateCommentAutomationInputSchema = z
   .object({
     settings: commentAutomationSettingsInputSchema.optional(),
     /** `false` pauses; `true` turns it back on. */
     enabled: z.boolean().optional(),
+    /** Automations on all posts only: replaces the posts left out. */
+    excludedPostIds: commentAutomationExcludedPostIdsSchema.optional(),
   })
   .strict()
   .refine(
-    (value) => value.settings !== undefined || value.enabled !== undefined,
-    { message: "Send settings, enabled, or both." },
+    (value) =>
+      value.settings !== undefined ||
+      value.enabled !== undefined ||
+      value.excludedPostIds !== undefined,
+    { message: "Send settings, enabled, excludedPostIds, or a combination." },
   );
 
 export const listCommentAutomationDeliveriesInputSchema = z
@@ -1732,9 +1781,21 @@ export const commentAutomationSettingsSchema = z.object({
   instagramCommentHookPublicReplyMessage: z.string().nullable(),
 });
 
+export const commentAutomationExcludedPostSchema = z.object({
+  platformPostId: z.string(),
+  url: z.string().nullable(),
+  caption: z.string().nullable(),
+  mediaType: z.string().nullable(),
+  thumbnailUrl: z.string().nullable(),
+});
+
 export const commentAutomationSchema = z.object({
   id: z.string(),
   platform: platformSchema,
+  /** `post`: one Instagram post. `account`: every post of the account (`post` fields are null). */
+  scope: commentAutomationScopeSchema.default("post"),
+  /** Posts left out of an automation on all posts. Always empty for `post`. */
+  excludedPosts: z.array(commentAutomationExcludedPostSchema).default([]),
   /** `on`, `paused` (by you), `needs_attention` (paused by post2all, see `pausedReason`), or `waiting` (post not published yet). */
   status: commentAutomationStatusSchema,
   enabled: z.boolean(),
@@ -1772,6 +1833,8 @@ export const commentAutomationSchema = z.object({
 export const commentAutomationDeliverySchema = z.object({
   id: z.string(),
   commentId: z.string(),
+  /** The Instagram post the comment was on, when known. */
+  platformPostId: z.string().nullable().default(null),
   commenterUsername: z.string().nullable(),
   commentText: z.string(),
   status: z.enum(["queued", "processing", "sent", "failed", "skipped"]),
@@ -1810,6 +1873,12 @@ export const listCommentAutomationDeliveriesResponseSchema = z.object({
 
 export type CommentAutomationStatus = z.infer<
   typeof commentAutomationStatusSchema
+>;
+export type CommentAutomationScope = z.infer<
+  typeof commentAutomationScopeSchema
+>;
+export type CommentAutomationExcludedPost = z.infer<
+  typeof commentAutomationExcludedPostSchema
 >;
 export type CommentAutomation = z.infer<typeof commentAutomationSchema>;
 export type CommentAutomationDelivery = z.infer<

@@ -313,7 +313,17 @@ post2all automation update <automationId> --disable
 post2all automation update <automationId> --enable --exclude spam
 post2all automation deliveries <automationId> --limit 50 --json
 post2all automation delete <automationId>
+
+# One keyword for every post of the account, including new ones
+post2all automation create --account acc_instagram_123 --all-posts \
+  --exclude-post 17912345678901234 \
+  --keyword guide --dm "Here is the guide: https://example.com/guide"
+post2all automation list --scope account
+post2all automation update <automationId> --exclude-post 17912345678901234,17912345678905678
+post2all automation update <automationId> --no-excluded-posts
 ```
+
+`--all-posts` answers comments on every feed post, carousel and Reel of the account, old and new. It needs keywords, an account can hold up to 25, and `--exclude-post` leaves up to 50 posts out (on `update` it replaces the list). A post's own automation is checked first; among automations on all posts the oldest matching one replies. Each person gets the DM once per post.
 
 `--post-id` takes the Instagram post id directly; `--post-url` is resolved by paging the account's post listing back about two years. Settings flags map to the `instagramCommentHook*` fields (`--keyword`, `--exclude`, `--match-mode any|keywords`, `--match-type`, `--dm`/`--no-dm`, `--public-reply`/`--no-public-reply`); the API validates them. Instagram allows one DM per comment, within 7 days of the comment.
 

@@ -274,3 +274,78 @@ test("automation update sends only the changed fields", async () => {
     });
   });
 });
+
+test("automation create --all-posts sends scope account with left-out posts", async () => {
+  await withStubApi(async (baseUrl, requests) => {
+    await cli(baseUrl, [
+      "automation",
+      "create",
+      "--account",
+      "account-1",
+      "--all-posts",
+      "--exclude-post",
+      "17890000000000001,17890000000000002",
+      "--keyword",
+      "guide",
+      "--dm",
+      "Here you go",
+      "--json",
+    ]);
+    const create = requests.find((request) => request.method === "POST");
+    assert.deepEqual(create.body, {
+      accountId: "account-1",
+      scope: "account",
+      excludedPostIds: ["17890000000000001", "17890000000000002"],
+      settings: {
+        instagramCommentHookKeywords: ["guide"],
+        instagramCommentHookReplyMessage: "Here you go",
+        instagramCommentHookDmEnabled: true,
+      },
+    });
+    assert.equal(
+      requests.some((request) =>
+        request.url.pathname.endsWith("/analytics/posts"),
+      ),
+      false,
+    );
+  });
+});
+
+test("automation create refuses --all-posts with a post, and --exclude-post alone", async () => {
+  await withStubApi(async (baseUrl, requests) => {
+    for (const args of [
+      ["--all-posts", "--post-id", "1789"],
+      ["--post-id", "1789", "--exclude-post", "1790"],
+    ]) {
+      await assert.rejects(() =>
+        cli(baseUrl, [
+          "automation",
+          "create",
+          "--account",
+          "account-1",
+          ...args,
+          "--keyword",
+          "guide",
+        ]),
+      );
+    }
+    assert.equal(requests.length, 0);
+  });
+});
+
+test("automation list --scope and update --no-excluded-posts", async () => {
+  await withStubApi(async (baseUrl, requests) => {
+    await cli(baseUrl, [
+      "automation",
+      "update",
+      "automation-1",
+      "--no-excluded-posts",
+      "--json",
+    ]);
+    const update = requests.find((request) => request.method === "PATCH");
+    assert.deepEqual(update.body, { excludedPostIds: [] });
+    await assert.rejects(() =>
+      cli(baseUrl, ["automation", "list", "--scope", "everything"]),
+    );
+  });
+});
