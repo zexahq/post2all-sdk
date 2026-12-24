@@ -1671,6 +1671,7 @@ export function getCommentAutomationCapability(
  * clears them: no link, or back to the default text. On update, a key left out keeps its value.
  */
 export const COMMENT_AUTOMATION_CLEARABLE_SETTINGS_KEYS = [
+  "instagramCommentHookPublicReplyMessage",
   "instagramCommentHookOpeningMessage",
   "instagramCommentHookOpeningButtonLabel",
   "instagramCommentHookNotFollowingMessage",
