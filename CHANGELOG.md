@@ -2,6 +2,25 @@
 
 All notable changes to the post2all SDK and CLI are documented here.
 
+## 0.5.0 - 2026-12-24
+
+### Added
+
+- Inbox (DMs on Instagram and Bluesky): `listInboxConversations()`, `getInboxConversation()`, `updateInboxConversation()` (archive and restore), `listInboxMessages()`, `sendInboxMessage()`, `markInboxConversationRead()`, `syncInboxConversations()` and `getInboxUnreadCount()`.
+- Engagement (comments on Instagram, Facebook Pages and Bluesky): `listInboxComments()`, `listInboxCommentPosts()`, `getInboxCommentSummary()`, `replyToInboxComment()`, `hideInboxComment()`, `unhideInboxComment()`, `setInboxCommentHandled()`, `setInboxPostCommentsHandled()`, `deleteInboxComment()` and `syncInboxComments()`.
+- `sendInboxMessage()` and `replyToInboxComment()` take `{ idempotencyKey }`, so a retry cannot send twice.
+- Lists return `{ data, pagination, meta }`. `meta.failedAccounts` names the accounts that could not be read.
+- New error codes are exported as `INBOX_ERROR_CODES` and `ENGAGEMENT_ERROR_CODES`, including `CONVERSATION_NOT_FOUND`, `COMMENT_NOT_FOUND`, `ACTION_NOT_SUPPORTED` and `MESSAGING_WINDOW_CLOSED`. `messagingWindowExpiredAt(error)` reads when Instagram's 24-hour reply window closed. `ApiErrorBody.error` has an optional `details` object.
+- Webhooks: `WEBHOOK_EVENT_TYPES` includes `message.received`, `message.sent` and `comment.received`. `messageWebhookDataSchema` and `commentReceivedWebhookDataSchema` parse their `data`.
+- Schemas and types for conversations, messages, comments and comment posts are exported (`inboxConversationSchema`, `inboxMessageSchema`, `inboxCommentSchema`, `inboxCommentPostSchema`, `InboxConversation`, `InboxMessage`, `InboxComment`, `InboxCommentPost` and the input and response types). Response enums accept values a newer API may add.
+- CLI: `post2all inbox unread`, `post2all inbox conversations list|get|messages|send|read|archive|unarchive|sync` and `post2all inbox comments list|posts|summary|reply|hide|unhide|handled|handled-post|delete|sync`.
+
+### Notes
+
+- The workspace owner turns Inbox and Engagement on for each account in the post2all app. Other accounts return `ACCOUNT_NOT_ELIGIBLE`.
+- `webhookEventEnvelopeSchema` in SDK versions before 0.5.0 rejects the three new event types. Upgrade before you subscribe an endpoint to them.
+- 0.4.7 was not published to npm. 0.5.0 includes its changes.
+
 ## 0.4.7 - 2026-12-23
 
 ### Added

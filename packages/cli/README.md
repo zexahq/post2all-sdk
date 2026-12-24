@@ -327,6 +327,47 @@ post2all automation update <automationId> --no-excluded-posts
 
 `--post-id` takes the Instagram post id directly; `--post-url` is resolved by paging the account's post listing back about two years. Settings flags map to the `instagramCommentHook*` fields (`--keyword`, `--exclude`, `--match-mode any|keywords`, `--match-type`, `--dm`/`--no-dm`, `--public-reply`/`--no-public-reply`); the API validates them. Instagram allows one DM per comment, within 7 days of the comment.
 
+## Inbox and Engagement (DMs and comments)
+
+Read and answer DMs (Instagram, Bluesky) and comments (Instagram, Facebook Pages, Bluesky). The workspace owner turns Inbox and Engagement on for each account in the post2all app first; without it, commands return nothing or fail with `ACCOUNT_NOT_ELIGIBLE`.
+
+```bash
+# DMs
+post2all inbox unread
+post2all inbox conversations list --view needs_reply
+post2all inbox conversations get <conversationId>
+post2all inbox conversations messages <conversationId> --limit 20
+post2all inbox conversations send <conversationId> \
+  --message "Thanks for reaching out. It ships on Monday." \
+  --idempotency-key reply-2026-12-24-1
+post2all inbox conversations read <conversationId>
+post2all inbox conversations archive <conversationId>
+post2all inbox conversations unarchive <conversationId>
+post2all inbox conversations sync --account <accountId>
+
+# Comments
+post2all inbox comments summary
+post2all inbox comments posts --status pending
+post2all inbox comments list --post-id <platformPostId>
+post2all inbox comments reply <commentId> --message "Thank you!" \
+  --idempotency-key reply-<commentId>
+post2all inbox comments hide <commentId>
+post2all inbox comments unhide <commentId>
+post2all inbox comments handled <commentId>            # --undo puts it back to pending
+post2all inbox comments handled-post --post-id <platformPostId>
+post2all inbox comments handled-post --post-id <platformPostId> --undo --ids <id1>,<id2>
+post2all inbox comments delete <commentId>
+post2all inbox comments sync --account <accountId>
+```
+
+`conversations list` takes `--account`, `--platform instagram|bluesky`, `--status active|archived|all`, `--view needs_reply|unread|all|automated`, `--unread` or `--read`, `--cursor` and `--limit`. `comments list` takes `--account`, `--platform instagram|facebook|bluesky`, `--status pending|handled|all`, `--post-id`, `--include-own`, `--hidden` or `--visible`, `--cursor` and `--limit`. Every command takes `--json`. Put the global `--profile-id` before `inbox` to list one profile's accounts.
+
+`send`, `reply`, `hide`, `unhide` and `delete` act on the platform right away and do not ask for confirmation. `read`, `archive`, `handled` and `handled-post` change post2all only.
+
+Instagram allows a DM only for 24 hours after the person's last message. Outside that window `send` fails with `MESSAGING_WINDOW_CLOSED`; do not retry. You cannot start a new conversation. `send` also takes `--buttons <json>` (1 to 3) or `--quick-replies <json>` (1 to 13) on Instagram, never both.
+
+Use `--idempotency-key` on `send` and `reply` so a retry cannot send twice. `conversations sync` is allowed once every 2 minutes per account and `comments sync` once every 60 seconds. On `RATE_LIMITED`, wait; do not loop.
+
 ## Main flags
 
 | Flag                   | Description                                                                                                    |

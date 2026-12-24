@@ -1,6 +1,6 @@
 ---
 name: post2all
-description: Create, schedule, inspect, update, cancel, and manage post2all posts through the post2all CLI.
+description: Create, schedule, inspect, update, cancel, and manage post2all posts, and read and answer DMs and comments, through the post2all CLI.
 allowed-tools: Bash(post2all:*)
 ---
 
@@ -228,6 +228,41 @@ post2all automation get <automationId> --json
 To cover every post of the account (old, new, and published outside post2all), use `--all-posts` instead of `--post-id`, with at least one `--keyword` and optional `--exclude-post <id>` (up to 50). Up to 25 per account; a post's own automation is checked first, then the oldest matching automation on all posts. `automation list --scope account` lists them.
 
 Pause with `automation update <id> --disable`, resume with `--enable`, remove with `automation delete <id>`; each changes live behavior, so confirm first. Instagram allows one private DM per comment and only within 7 days of the comment, so only new comments after creation are answered.
+
+## Inbox and Engagement (DMs and comments)
+
+Inbox is DMs on Instagram and Bluesky. Engagement is comments on Instagram, Facebook Pages and Bluesky. Threads comments are not available.
+
+```bash
+post2all inbox unread --json
+post2all inbox conversations list --view needs_reply --json
+post2all inbox conversations messages <conversationId> --json
+post2all inbox conversations send <conversationId> --message "<text>" --idempotency-key <key> --json
+post2all inbox conversations read|archive|unarchive <conversationId>
+post2all inbox comments summary --json
+post2all inbox comments posts --status pending --json
+post2all inbox comments list --post-id <platformPostId> --json
+post2all inbox comments reply <commentId> --message "<text>" --idempotency-key <key> --json
+post2all inbox comments hide|unhide|delete <commentId>
+post2all inbox comments handled <commentId> [--undo]
+post2all inbox comments handled-post --post-id <platformPostId> [--undo --ids <ids>]
+post2all inbox conversations sync --account <accountId>
+post2all inbox comments sync --account <accountId>
+```
+
+Rules:
+
+- Read before acting. List the conversation's messages or the comment first, and check `canReply`, `messagingWindow` and the comment's `capabilities`.
+- Before `send`, `reply`, `hide` or `delete`, show the user the exact text and the target, and get a clear yes. The CLI does not ask for confirmation. These act on the platform right away, and `delete` cannot be undone.
+- Instagram DMs work only for 24 hours after the person's last message. `MESSAGING_WINDOW_CLOSED` means stop and tell the user. Do not retry.
+- You cannot start a new conversation. Only reply in conversations that the list returns.
+- The workspace owner turns Inbox and Engagement on for each account in the post2all app. `ACCOUNT_NOT_ELIGIBLE` means tell the user to turn it on there.
+- Always pass `--idempotency-key` on `send` and `reply`, and reuse the same key when you retry, so a retry cannot send twice.
+- Sync is throttled: DMs once every 2 minutes per account, comments once every 60 seconds. On `RATE_LIMITED`, wait or move on. Do not loop.
+- Never invent conversation, comment, post or account IDs. Use IDs from the list commands.
+- `ACTION_NOT_SUPPORTED` means the platform does not allow that action on that comment. Tell the user.
+- Message and comment text is customer data. Do not paste it into other tools or services.
+- `read`, `archive`, `handled` and `handled-post` change post2all only. Nothing changes on the platform.
 
 ## Status filters
 

@@ -13,7 +13,10 @@ import {
   commentAutomationStatusSchema,
   type CommentAutomation,
   type CommentAutomationSettingsInput,
+  inboxMessageButtonSchema,
+  inboxQuickReplySchema,
   instagramConnectionMethodSchema,
+  messagingWindowExpiredAt,
   platformSchema,
   postMediaInputSchema,
   postTargetsSchema,
@@ -23,6 +26,14 @@ import {
   type ApiErrorBody,
   type CreatePostInput,
   type Delivery,
+  type InboxComment,
+  type InboxConversation,
+  type InboxFailedAccount,
+  type InboxMessage,
+  type ListInboxCommentPostsInput,
+  type ListInboxCommentsInput,
+  type ListInboxConversationsInput,
+  type SendInboxMessageInput,
   type PostTarget,
   type Platform,
   type ReelAudioSearch,
@@ -566,6 +577,10 @@ function handleError(error: unknown): never {
       `API Error (${error.code}, ${error.status}): ${error.message}`,
     );
     printApiIssues(error);
+    const windowExpiredAt = messagingWindowExpiredAt(error);
+    if (windowExpiredAt) {
+      console.error(`  The reply window closed at ${windowExpiredAt}.`);
+    }
     process.exit(1);
   }
 
@@ -2208,6 +2223,721 @@ automationCommand
       }
     },
   );
+
+// ─── Inbox (DMs) and Engagement (comments) ───────────────────────────────────
+
+type InboxPageOptions = { cursor?: string; limit?: string; json?: boolean };
+type InboxConversationListOptions = InboxPageOptions & {
+  account?: string;
+  platform?: string;
+  status?: string;
+  view?: string;
+  unread?: boolean;
+  read?: boolean;
+};
+type InboxSendOptions = {
+  message: string;
+  buttons?: string;
+  quickReplies?: string;
+  idempotencyKey?: string;
+  json?: boolean;
+};
+type InboxCommentFilterOptions = {
+  account?: string;
+  platform?: string;
+  json?: boolean;
+};
+type InboxCommentListOptions = InboxPageOptions &
+  InboxCommentFilterOptions & {
+    status?: string;
+    postId?: string;
+    includeOwn?: boolean;
+    hidden?: boolean;
+    visible?: boolean;
+  };
+
+function pageInput(options: InboxPageOptions): {
+  cursor?: string;
+  limit?: number;
+} {
+  return {
+    ...(options.cursor !== undefined ? { cursor: options.cursor } : {}),
+    ...(options.limit !== undefined ? { limit: Number(options.limit) } : {}),
+  };
+}
+
+function printPage(pagination: {
+  hasMore: boolean;
+  nextCursor: string | null;
+}): void {
+  console.log(
+    `hasMore=${pagination.hasMore}${pagination.nextCursor ? `, nextCursor=${pagination.nextCursor}` : ""}`,
+  );
+}
+
+function printFailedAccounts(failed: readonly InboxFailedAccount[]): void {
+  for (const account of failed) {
+    console.error(
+      `Warning: account ${account.accountId} could not be read (${account.code}): ${account.error}`,
+    );
+  }
+}
+
+function parseJsonFlag(flag: string, value: string): unknown {
+  try {
+    return JSON.parse(value);
+  } catch {
+    throw new Error(`${flag} must be a JSON array.`);
+  }
+}
+
+function hiddenFilter(options: { hidden?: boolean; visible?: boolean }): {
+  hidden?: boolean;
+} {
+  if (options.hidden && options.visible) {
+    throw new Error("Use either --hidden or --visible, not both.");
+  }
+  if (options.hidden) return { hidden: true };
+  if (options.visible) return { hidden: false };
+  return {};
+}
+
+function conversationRow(conversation: InboxConversation) {
+  return {
+    id: conversation.id,
+    platform: conversation.platform,
+    account: conversation.account.username ?? conversation.accountId,
+    person:
+      conversation.participant.username ??
+      conversation.participant.name ??
+      conversation.participant.id,
+    unread: conversation.unreadCount,
+    needsReply: conversation.needsReply,
+    canReply: conversation.canReply,
+    windowExpiresAt: conversation.messagingWindow.expiresAt ?? "—",
+    lastMessage: (conversation.lastMessage?.text ?? "—").slice(0, 60),
+    updatedAt: conversation.updatedAt,
+  };
+}
+
+function messageRow(message: InboxMessage) {
+  return {
+    id: message.id,
+    direction: message.direction,
+    source: message.source,
+    status: message.status,
+    text: (message.text ?? "—").slice(0, 80),
+    attachments: message.attachments.length,
+    createdAt: message.createdAt,
+  };
+}
+
+function commentRow(comment: InboxComment) {
+  return {
+    id: comment.id,
+    platform: comment.platform,
+    author: comment.author.username ?? comment.author.name ?? "—",
+    text: comment.text.slice(0, 80),
+    status: comment.status,
+    hidden: comment.isHidden ?? "—",
+    post: comment.post.platformPostId ?? "—",
+    createdAt: comment.createdAt,
+  };
+}
+
+const inboxCommand = program
+  .command("inbox")
+  .description(
+    "Read and answer DMs (Instagram, Bluesky) and comments (Instagram, Facebook Pages, Bluesky)",
+  );
+
+inboxCommand
+  .command("unread")
+  .description(
+    "Show unread and needs-reply DM counts, in total and per account",
+  )
+  .option("--account <accountId>", "Count one social account")
+  .option("--json", "Output JSON")
+  .action(async (options: { account?: string; json?: boolean }) => {
+    try {
+      const client = await createClient(program.opts<RootOptions>());
+      const response = await client.getInboxUnreadCount(
+        options.account !== undefined ? { accountId: options.account } : {},
+      );
+      if (options.json) {
+        console.log(JSON.stringify(response, null, 2));
+        return;
+      }
+      console.log(
+        `Unread conversations: ${response.data.unreadConversations}, unread messages: ${response.data.unreadMessages}, needs reply: ${response.data.needsReplyConversations}`,
+      );
+      printOutput(response.data.accounts);
+    } catch (error) {
+      handleError(error);
+    }
+  });
+
+const conversationsCommand = inboxCommand
+  .command("conversations")
+  .description("DM conversations on accounts with Inbox turned on");
+
+conversationsCommand
+  .command("list")
+  .description("List DM conversations (active ones by default)")
+  .option("--account <accountId>", "Filter by social account")
+  .option("--platform <platform>", "instagram or bluesky")
+  .option("--status <status>", "active (default), archived or all")
+  .option("--view <view>", "needs_reply, unread, all or automated")
+  .option("--unread", "Only conversations with unread messages")
+  .option("--read", "Only conversations without unread messages")
+  .option("--cursor <cursor>", "Pagination cursor")
+  .option("--limit <limit>", "Items per page (maximum 100)")
+  .option("--json", "Output JSON")
+  .action(async (options: InboxConversationListOptions) => {
+    try {
+      if (options.unread && options.read) {
+        throw new Error("Use either --unread or --read, not both.");
+      }
+      const client = await createClient(program.opts<RootOptions>());
+      const response = await client.listInboxConversations({
+        ...(options.account !== undefined
+          ? { accountId: options.account }
+          : {}),
+        ...(options.platform !== undefined
+          ? {
+              platform:
+                options.platform as ListInboxConversationsInput["platform"],
+            }
+          : {}),
+        ...(options.status !== undefined
+          ? { status: options.status as ListInboxConversationsInput["status"] }
+          : {}),
+        ...(options.view !== undefined
+          ? { view: options.view as ListInboxConversationsInput["view"] }
+          : {}),
+        ...(options.unread ? { unread: true } : {}),
+        ...(options.read ? { unread: false } : {}),
+        ...pageInput(options),
+      });
+      if (options.json) {
+        console.log(JSON.stringify(response, null, 2));
+        return;
+      }
+      printOutput(response.data.map(conversationRow));
+      printPage(response.pagination);
+      printFailedAccounts(response.meta.failedAccounts);
+    } catch (error) {
+      handleError(error);
+    }
+  });
+
+conversationsCommand
+  .command("get")
+  .description("Show one conversation, with its reply window")
+  .argument("<conversationId>", "Conversation ID")
+  .option("--json", "Output JSON")
+  .action(async (conversationId: string, options: { json?: boolean }) => {
+    try {
+      const client = await createClient(program.opts<RootOptions>());
+      const response = await client.getInboxConversation(conversationId);
+      if (options.json) {
+        console.log(JSON.stringify(response, null, 2));
+        return;
+      }
+      printOutput([conversationRow(response.data)]);
+    } catch (error) {
+      handleError(error);
+    }
+  });
+
+conversationsCommand
+  .command("messages")
+  .description("List the messages of a conversation, newest first")
+  .argument("<conversationId>", "Conversation ID")
+  .option("--cursor <cursor>", "Pagination cursor")
+  .option("--limit <limit>", "Items per page (maximum 100)")
+  .option("--json", "Output JSON")
+  .action(async (conversationId: string, options: InboxPageOptions) => {
+    try {
+      const client = await createClient(program.opts<RootOptions>());
+      const response = await client.listInboxMessages(
+        conversationId,
+        pageInput(options),
+      );
+      if (options.json) {
+        console.log(JSON.stringify(response, null, 2));
+        return;
+      }
+      printOutput(response.data.map(messageRow));
+      printPage(response.pagination);
+    } catch (error) {
+      handleError(error);
+    }
+  });
+
+conversationsCommand
+  .command("send")
+  .description(
+    "Send a DM in an existing conversation (Instagram: only within 24 hours of the person's last message)",
+  )
+  .argument("<conversationId>", "Conversation ID")
+  .requiredOption("--message <text>", "Message text (up to 1000 characters)")
+  .option(
+    "--buttons <json>",
+    'Instagram only: JSON array of 1 to 3 buttons, {"type":"url","title","url"} or {"type":"postback","title","payload"}',
+  )
+  .option(
+    "--quick-replies <json>",
+    'Instagram only: JSON array of 1 to 13 quick replies, {"title","payload"}',
+  )
+  .option(
+    "--idempotency-key <key>",
+    "Idempotency-Key, so a retry cannot send the message twice",
+  )
+  .option("--json", "Output JSON")
+  .action(async (conversationId: string, options: InboxSendOptions) => {
+    try {
+      const input: SendInboxMessageInput = {
+        message: options.message,
+        ...(options.buttons !== undefined
+          ? {
+              buttons: inboxMessageButtonSchema
+                .array()
+                .parse(parseJsonFlag("--buttons", options.buttons)),
+            }
+          : {}),
+        ...(options.quickReplies !== undefined
+          ? {
+              quickReplies: inboxQuickReplySchema
+                .array()
+                .parse(parseJsonFlag("--quick-replies", options.quickReplies)),
+            }
+          : {}),
+      };
+      const client = await createClient(program.opts<RootOptions>());
+      const response = await client.sendInboxMessage(
+        conversationId,
+        input,
+        options.idempotencyKey
+          ? { idempotencyKey: options.idempotencyKey }
+          : {},
+      );
+      if (options.json) {
+        console.log(JSON.stringify(response, null, 2));
+        return;
+      }
+      console.log(`Message ${response.data.id}: ${response.data.status}.`);
+    } catch (error) {
+      handleError(error);
+    }
+  });
+
+conversationsCommand
+  .command("read")
+  .description("Mark a conversation read in post2all")
+  .argument("<conversationId>", "Conversation ID")
+  .option("--json", "Output JSON")
+  .action(async (conversationId: string, options: { json?: boolean }) => {
+    try {
+      const client = await createClient(program.opts<RootOptions>());
+      const response = await client.markInboxConversationRead(conversationId);
+      if (options.json) {
+        console.log(JSON.stringify(response, null, 2));
+        return;
+      }
+      console.log(`Marked conversation ${conversationId} read.`);
+    } catch (error) {
+      handleError(error);
+    }
+  });
+
+for (const [name, status, done] of [
+  ["archive", "archived", "Archived"],
+  ["unarchive", "active", "Restored"],
+] as const) {
+  conversationsCommand
+    .command(name)
+    .description(
+      name === "archive"
+        ? "Archive a conversation in post2all (nothing changes on the platform)"
+        : "Move an archived conversation back to active",
+    )
+    .argument("<conversationId>", "Conversation ID")
+    .option("--json", "Output JSON")
+    .action(async (conversationId: string, options: { json?: boolean }) => {
+      try {
+        const client = await createClient(program.opts<RootOptions>());
+        const response = await client.updateInboxConversation(conversationId, {
+          status,
+        });
+        if (options.json) {
+          console.log(JSON.stringify(response, null, 2));
+          return;
+        }
+        console.log(`${done} conversation ${conversationId}.`);
+      } catch (error) {
+        handleError(error);
+      }
+    });
+}
+
+conversationsCommand
+  .command("sync")
+  .description(
+    "Queue a DM sync for one account (once every 2 minutes per account)",
+  )
+  .requiredOption("--account <accountId>", "Social account ID")
+  .option("--json", "Output JSON")
+  .action(async (options: { account: string; json?: boolean }) => {
+    try {
+      const client = await createClient(program.opts<RootOptions>());
+      const response = await client.syncInboxConversations(options.account);
+      if (options.json) {
+        console.log(JSON.stringify(response, null, 2));
+        return;
+      }
+      console.log(
+        `Sync ${response.data.status} for account ${response.data.accountId}. Next sync allowed at ${response.data.nextAllowedAt}.`,
+      );
+    } catch (error) {
+      handleError(error);
+    }
+  });
+
+const commentsCommand = inboxCommand
+  .command("comments")
+  .description("Comments on accounts with Engagement turned on");
+
+commentsCommand
+  .command("list")
+  .description("List comments (pending ones by default)")
+  .option("--account <accountId>", "Filter by social account")
+  .option("--platform <platform>", "instagram, facebook or bluesky")
+  .option("--status <status>", "pending (default), handled or all")
+  .option("--post-id <platformPostId>", "Only comments on this post")
+  .option("--include-own", "Also list the account's own comments and replies")
+  .option("--hidden", "Only comments hidden on the platform")
+  .option("--visible", "Only comments that are not hidden")
+  .option("--cursor <cursor>", "Pagination cursor")
+  .option("--limit <limit>", "Items per page (maximum 100)")
+  .option("--json", "Output JSON")
+  .action(async (options: InboxCommentListOptions) => {
+    try {
+      const hidden = hiddenFilter(options);
+      const client = await createClient(program.opts<RootOptions>());
+      const response = await client.listInboxComments({
+        ...(options.account !== undefined
+          ? { accountId: options.account }
+          : {}),
+        ...(options.platform !== undefined
+          ? { platform: options.platform as ListInboxCommentsInput["platform"] }
+          : {}),
+        ...(options.status !== undefined
+          ? { status: options.status as ListInboxCommentsInput["status"] }
+          : {}),
+        ...(options.postId !== undefined ? { postId: options.postId } : {}),
+        ...(options.includeOwn ? { includeOwn: true } : {}),
+        ...hidden,
+        ...pageInput(options),
+      });
+      if (options.json) {
+        console.log(JSON.stringify(response, null, 2));
+        return;
+      }
+      printOutput(response.data.map(commentRow));
+      printPage(response.pagination);
+      printFailedAccounts(response.meta.failedAccounts);
+    } catch (error) {
+      handleError(error);
+    }
+  });
+
+commentsCommand
+  .command("posts")
+  .description("List posts that have comments, with pending counts")
+  .option("--account <accountId>", "Filter by social account")
+  .option("--platform <platform>", "instagram, facebook or bluesky")
+  .option(
+    "--status <status>",
+    "Keep posts with a pending or handled comment (default all)",
+  )
+  .option("--hidden", "Only posts with a hidden comment")
+  .option("--visible", "Only posts with a comment that is not hidden")
+  .option("--cursor <cursor>", "Pagination cursor")
+  .option("--limit <limit>", "Items per page (maximum 100)")
+  .option("--json", "Output JSON")
+  .action(async (options: InboxCommentListOptions) => {
+    try {
+      const hidden = hiddenFilter(options);
+      const client = await createClient(program.opts<RootOptions>());
+      const response = await client.listInboxCommentPosts({
+        ...(options.account !== undefined
+          ? { accountId: options.account }
+          : {}),
+        ...(options.platform !== undefined
+          ? {
+              platform:
+                options.platform as ListInboxCommentPostsInput["platform"],
+            }
+          : {}),
+        ...(options.status !== undefined
+          ? { status: options.status as ListInboxCommentPostsInput["status"] }
+          : {}),
+        ...hidden,
+        ...pageInput(options),
+      });
+      if (options.json) {
+        console.log(JSON.stringify(response, null, 2));
+        return;
+      }
+      printOutput(
+        response.data.map((post) => ({
+          platformPostId: post.platformPostId,
+          platform: post.platform,
+          accountId: post.accountId,
+          comments: post.commentCount,
+          pending: post.pendingCount,
+          lastCommentAt: post.lastCommentAt ?? "—",
+          url: post.url ?? "—",
+        })),
+      );
+      printPage(response.pagination);
+      printFailedAccounts(response.meta.failedAccounts);
+    } catch (error) {
+      handleError(error);
+    }
+  });
+
+commentsCommand
+  .command("summary")
+  .description("Show pending comment counts and the last sync per account")
+  .option("--account <accountId>", "Filter by social account")
+  .option("--platform <platform>", "instagram, facebook or bluesky")
+  .option("--json", "Output JSON")
+  .action(async (options: InboxCommentFilterOptions) => {
+    try {
+      const client = await createClient(program.opts<RootOptions>());
+      const response = await client.getInboxCommentSummary({
+        ...(options.account !== undefined
+          ? { accountId: options.account }
+          : {}),
+        ...(options.platform !== undefined
+          ? { platform: options.platform as ListInboxCommentsInput["platform"] }
+          : {}),
+      });
+      if (options.json) {
+        console.log(JSON.stringify(response, null, 2));
+        return;
+      }
+      console.log(`Pending comments: ${response.data.totalPending}`);
+      printOutput(
+        response.data.accounts.map((account) => ({
+          accountId: account.accountId,
+          platform: account.platform,
+          username: account.username ?? "—",
+          pending: account.pending,
+          lastSyncedAt: account.lastSyncedAt ?? "—",
+          syncError: account.syncError?.code ?? "—",
+        })),
+      );
+    } catch (error) {
+      handleError(error);
+    }
+  });
+
+commentsCommand
+  .command("reply")
+  .description("Reply publicly to a comment and mark it handled")
+  .argument("<commentId>", "Comment ID")
+  .requiredOption("--message <text>", "Reply text")
+  .option(
+    "--idempotency-key <key>",
+    "Idempotency-Key, so a retry cannot post the reply twice",
+  )
+  .option("--json", "Output JSON")
+  .action(
+    async (
+      commentId: string,
+      options: { message: string; idempotencyKey?: string; json?: boolean },
+    ) => {
+      try {
+        const client = await createClient(program.opts<RootOptions>());
+        const response = await client.replyToInboxComment(
+          commentId,
+          { message: options.message },
+          options.idempotencyKey
+            ? { idempotencyKey: options.idempotencyKey }
+            : {},
+        );
+        if (options.json) {
+          console.log(JSON.stringify(response, null, 2));
+          return;
+        }
+        console.log(
+          `Replied to comment ${commentId} (reply ${response.data.reply.id}).`,
+        );
+      } catch (error) {
+        handleError(error);
+      }
+    },
+  );
+
+for (const name of ["hide", "unhide"] as const) {
+  commentsCommand
+    .command(name)
+    .description(
+      name === "hide"
+        ? "Hide a comment on the platform"
+        : "Show a hidden comment again on the platform",
+    )
+    .argument("<commentId>", "Comment ID")
+    .option("--json", "Output JSON")
+    .action(async (commentId: string, options: { json?: boolean }) => {
+      try {
+        const client = await createClient(program.opts<RootOptions>());
+        const response =
+          name === "hide"
+            ? await client.hideInboxComment(commentId)
+            : await client.unhideInboxComment(commentId);
+        if (options.json) {
+          console.log(JSON.stringify(response, null, 2));
+          return;
+        }
+        console.log(
+          `${name === "hide" ? "Hid" : "Unhid"} comment ${commentId}.`,
+        );
+      } catch (error) {
+        handleError(error);
+      }
+    });
+}
+
+commentsCommand
+  .command("handled")
+  .description(
+    "Mark a comment handled in post2all (nothing changes on the platform)",
+  )
+  .argument("<commentId>", "Comment ID")
+  .option("--undo", "Put the comment back to pending")
+  .option("--json", "Output JSON")
+  .action(
+    async (commentId: string, options: { undo?: boolean; json?: boolean }) => {
+      try {
+        const client = await createClient(program.opts<RootOptions>());
+        const response = await client.setInboxCommentHandled(
+          commentId,
+          !options.undo,
+        );
+        if (options.json) {
+          console.log(JSON.stringify(response, null, 2));
+          return;
+        }
+        console.log(`Comment ${commentId} is now ${response.data.status}.`);
+      } catch (error) {
+        handleError(error);
+      }
+    },
+  );
+
+commentsCommand
+  .command("handled-post")
+  .description(
+    "Mark every pending comment on one post handled, or undo it with the returned ids",
+  )
+  .requiredOption("--post-id <platformPostId>", "The platform's post id")
+  .option("--undo", "Put the comments in --ids back to pending")
+  .option(
+    "--ids <commentIds>",
+    "With --undo: comment IDs the first call returned (repeatable or comma-separated)",
+    collectValues,
+  )
+  .option("--account <accountId>", "Limit to one social account")
+  .option("--platform <platform>", "instagram, facebook or bluesky")
+  .option("--json", "Output JSON")
+  .action(
+    async (
+      options: InboxCommentFilterOptions & {
+        postId: string;
+        undo?: boolean;
+        ids?: string[];
+      },
+    ) => {
+      try {
+        if (Boolean(options.undo) !== Boolean(options.ids)) {
+          throw new Error("Use --undo and --ids together.");
+        }
+        const client = await createClient(program.opts<RootOptions>());
+        const response = await client.setInboxPostCommentsHandled({
+          postId: options.postId,
+          handled: !options.undo,
+          ...(options.ids ? { ids: options.ids.flatMap(parseCsv) } : {}),
+          ...(options.account !== undefined
+            ? { accountId: options.account }
+            : {}),
+          ...(options.platform !== undefined
+            ? {
+                platform:
+                  options.platform as ListInboxCommentsInput["platform"],
+              }
+            : {}),
+        });
+        if (options.json) {
+          console.log(JSON.stringify(response, null, 2));
+          return;
+        }
+        console.log(
+          `${response.data.count} comments ${options.undo ? "put back to pending" : "marked handled"}.`,
+        );
+        if (!options.undo && response.data.count > 0) {
+          console.log(`To undo: --undo --ids ${response.data.ids.join(",")}`);
+        }
+      } catch (error) {
+        handleError(error);
+      }
+    },
+  );
+
+commentsCommand
+  .command("delete")
+  .description("Delete a comment on the platform (cannot be undone)")
+  .argument("<commentId>", "Comment ID")
+  .option("--json", "Output JSON")
+  .action(async (commentId: string, options: { json?: boolean }) => {
+    try {
+      const client = await createClient(program.opts<RootOptions>());
+      const response = await client.deleteInboxComment(commentId);
+      if (options.json) {
+        console.log(JSON.stringify(response, null, 2));
+        return;
+      }
+      console.log(`Deleted comment ${commentId}.`);
+    } catch (error) {
+      handleError(error);
+    }
+  });
+
+commentsCommand
+  .command("sync")
+  .description(
+    "Fetch new comments for one account now (once every 60 seconds per account)",
+  )
+  .requiredOption("--account <accountId>", "Social account ID")
+  .option("--json", "Output JSON")
+  .action(async (options: { account: string; json?: boolean }) => {
+    try {
+      const client = await createClient(program.opts<RootOptions>());
+      const response = await client.syncInboxComments(options.account);
+      if (options.json) {
+        console.log(JSON.stringify(response, null, 2));
+        return;
+      }
+      console.log(
+        `Checked ${response.data.postsChecked} posts, saw ${response.data.commentsSeen} comments, ${response.data.newComments} new.`,
+      );
+    } catch (error) {
+      handleError(error);
+    }
+  });
 
 program
   .parseAsync(process.argv)

@@ -118,6 +118,54 @@ import {
   profileDeleteResponseSchema,
   type ReconnectAccountInput,
   updatePostInputSchema,
+  type DeleteInboxCommentResponse,
+  deleteInboxCommentResponseSchema,
+  type InboxCommentResponse,
+  inboxCommentResponseSchema,
+  type InboxCommentSummaryInput,
+  inboxCommentSummaryInputSchema,
+  type InboxCommentSummaryResponse,
+  inboxCommentSummaryResponseSchema,
+  type InboxCommentSyncResponse,
+  inboxCommentSyncResponseSchema,
+  type InboxConversationResponse,
+  inboxConversationResponseSchema,
+  type InboxConversationSyncResponse,
+  inboxConversationSyncResponseSchema,
+  type InboxMessageResponse,
+  inboxMessageResponseSchema,
+  type InboxUnreadCountInput,
+  inboxUnreadCountInputSchema,
+  type InboxUnreadCountResponse,
+  inboxUnreadCountResponseSchema,
+  type ListInboxCommentPostsInput,
+  listInboxCommentPostsInputSchema,
+  type ListInboxCommentPostsResponse,
+  listInboxCommentPostsResponseSchema,
+  type ListInboxCommentsInput,
+  listInboxCommentsInputSchema,
+  type ListInboxCommentsResponse,
+  listInboxCommentsResponseSchema,
+  type ListInboxConversationsInput,
+  listInboxConversationsInputSchema,
+  type ListInboxConversationsResponse,
+  listInboxConversationsResponseSchema,
+  type ListInboxMessagesInput,
+  listInboxMessagesInputSchema,
+  type ListInboxMessagesResponse,
+  listInboxMessagesResponseSchema,
+  type ReplyToInboxCommentInput,
+  replyToInboxCommentInputSchema,
+  type ReplyToInboxCommentResponse,
+  replyToInboxCommentResponseSchema,
+  type SendInboxMessageInput,
+  sendInboxMessageInputSchema,
+  type SetInboxPostCommentsHandledInput,
+  setInboxPostCommentsHandledInputSchema,
+  type SetInboxPostCommentsHandledResponse,
+  setInboxPostCommentsHandledResponseSchema,
+  type UpdateInboxConversationInput,
+  updateInboxConversationInputSchema,
 } from "./types.js";
 
 const defaultBaseUrl = "https://app.post2all.com/api/v1";
@@ -155,6 +203,17 @@ function analyticsQueryString(input: {
   if (input.sortDirection !== undefined)
     query.set("sortDirection", input.sortDirection);
   if (input.refresh !== undefined) query.set("refresh", String(input.refresh));
+  const value = query.toString();
+  return value ? `?${value}` : "";
+}
+
+function queryString(
+  input: Record<string, string | number | boolean | undefined>,
+): string {
+  const query = new URLSearchParams();
+  for (const [key, value] of Object.entries(input)) {
+    if (value !== undefined) query.set(key, String(value));
+  }
   const value = query.toString();
   return value ? `?${value}` : "";
 }
@@ -988,6 +1047,277 @@ export class Post2allClient {
       });
     }
     return `/comment-automations/${encodeURIComponent(automationId)}`;
+  }
+
+  // ─── Inbox (DMs) ───────────────────────────────────────────────────────────
+
+  /**
+   * List DM conversations (Instagram and Bluesky) on accounts with Inbox turned on.
+   * `meta.failedAccounts` names accounts that could not be read.
+   * A client scoped with `forProfile()` lists only that profile's accounts.
+   */
+  public async listInboxConversations(
+    input: ListInboxConversationsInput = {},
+  ): Promise<ListInboxConversationsResponse> {
+    input = listInboxConversationsInputSchema.parse(input);
+    const response = await this.request(
+      `/inbox/conversations${queryString(input)}`,
+    );
+    return this.parseJson(response, listInboxConversationsResponseSchema);
+  }
+
+  public async getInboxConversation(
+    conversationId: string,
+  ): Promise<InboxConversationResponse> {
+    const response = await this.request(
+      this.inboxConversationPath(conversationId),
+    );
+    return this.parseJson(response, inboxConversationResponseSchema);
+  }
+
+  /** Archive (`status: "archived"`) or restore (`status: "active"`). Changes post2all only. */
+  public async updateInboxConversation(
+    conversationId: string,
+    input: UpdateInboxConversationInput,
+  ): Promise<InboxConversationResponse> {
+    const path = this.inboxConversationPath(conversationId);
+    input = updateInboxConversationInputSchema.parse(input);
+    const response = await this.request(path, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(input),
+    });
+    return this.parseJson(response, inboxConversationResponseSchema);
+  }
+
+  /** Messages of one conversation, newest first. Reading marks nothing read. */
+  public async listInboxMessages(
+    conversationId: string,
+    input: ListInboxMessagesInput = {},
+  ): Promise<ListInboxMessagesResponse> {
+    const path = this.inboxConversationPath(conversationId);
+    input = listInboxMessagesInputSchema.parse(input);
+    const response = await this.request(
+      `${path}/messages${queryString(input)}`,
+    );
+    return this.parseJson(response, listInboxMessagesResponseSchema);
+  }
+
+  /**
+   * Send a DM in an existing conversation. Instagram allows it only for 24 hours after the
+   * person's last message (`MESSAGING_WINDOW_CLOSED` otherwise). Pass `idempotencyKey` so a
+   * retry cannot send the message twice.
+   */
+  public async sendInboxMessage(
+    conversationId: string,
+    input: SendInboxMessageInput,
+    options: Post2allRequestOptions = {},
+  ): Promise<InboxMessageResponse> {
+    const path = this.inboxConversationPath(conversationId);
+    input = sendInboxMessageInputSchema.parse(input);
+    const response = await this.request(`${path}/messages`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        ...(options.idempotencyKey
+          ? { "Idempotency-Key": options.idempotencyKey }
+          : {}),
+        ...(options.requestId ? { "X-Request-Id": options.requestId } : {}),
+      },
+      body: JSON.stringify(input),
+    });
+    return this.parseJson(response, inboxMessageResponseSchema);
+  }
+
+  /** Clear the unread count in post2all. On Bluesky it also clears the account's own unread state. */
+  public async markInboxConversationRead(
+    conversationId: string,
+  ): Promise<InboxConversationResponse> {
+    const response = await this.request(
+      `${this.inboxConversationPath(conversationId)}/read`,
+      { method: "POST" },
+    );
+    return this.parseJson(response, inboxConversationResponseSchema);
+  }
+
+  /** Queue a DM sync for one account. Allowed once every 2 minutes per account. */
+  public async syncInboxConversations(
+    accountId: string,
+  ): Promise<InboxConversationSyncResponse> {
+    const response = await this.request("/inbox/conversations/sync", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        accountId: this.requiredId(accountId, "accountId"),
+      }),
+    });
+    return this.parseJson(response, inboxConversationSyncResponseSchema);
+  }
+
+  /** Unread and needs-reply counts over active conversations, in total and per account. */
+  public async getInboxUnreadCount(
+    input: InboxUnreadCountInput = {},
+  ): Promise<InboxUnreadCountResponse> {
+    input = inboxUnreadCountInputSchema.parse(input);
+    const response = await this.request(
+      `/inbox/unread-count${queryString(input)}`,
+    );
+    return this.parseJson(response, inboxUnreadCountResponseSchema);
+  }
+
+  // ─── Engagement (comments) ─────────────────────────────────────────────────
+
+  /**
+   * List comments (Instagram, Facebook Pages and Bluesky) on accounts with Engagement turned
+   * on. Pending comments by default.
+   */
+  public async listInboxComments(
+    input: ListInboxCommentsInput = {},
+  ): Promise<ListInboxCommentsResponse> {
+    input = listInboxCommentsInputSchema.parse(input);
+    const response = await this.request(`/inbox/comments${queryString(input)}`);
+    return this.parseJson(response, listInboxCommentsResponseSchema);
+  }
+
+  /** Posts that have comments, with stored and pending counts. */
+  public async listInboxCommentPosts(
+    input: ListInboxCommentPostsInput = {},
+  ): Promise<ListInboxCommentPostsResponse> {
+    input = listInboxCommentPostsInputSchema.parse(input);
+    const response = await this.request(
+      `/inbox/comments/posts${queryString(input)}`,
+    );
+    return this.parseJson(response, listInboxCommentPostsResponseSchema);
+  }
+
+  /** Pending comment counts per account, with the last sync time and error. */
+  public async getInboxCommentSummary(
+    input: InboxCommentSummaryInput = {},
+  ): Promise<InboxCommentSummaryResponse> {
+    input = inboxCommentSummaryInputSchema.parse(input);
+    const response = await this.request(
+      `/inbox/comments/summary${queryString(input)}`,
+    );
+    return this.parseJson(response, inboxCommentSummaryResponseSchema);
+  }
+
+  /**
+   * Reply publicly to a comment and mark it handled. Pass `idempotencyKey` so a retry cannot
+   * post the reply twice.
+   */
+  public async replyToInboxComment(
+    commentId: string,
+    input: ReplyToInboxCommentInput,
+    options: Post2allRequestOptions = {},
+  ): Promise<ReplyToInboxCommentResponse> {
+    const path = this.inboxCommentPath(commentId);
+    input = replyToInboxCommentInputSchema.parse(input);
+    const response = await this.request(`${path}/reply`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        ...(options.idempotencyKey
+          ? { "Idempotency-Key": options.idempotencyKey }
+          : {}),
+        ...(options.requestId ? { "X-Request-Id": options.requestId } : {}),
+      },
+      body: JSON.stringify(input),
+    });
+    return this.parseJson(response, replyToInboxCommentResponseSchema);
+  }
+
+  /** Hide a comment on the platform. */
+  public async hideInboxComment(
+    commentId: string,
+  ): Promise<InboxCommentResponse> {
+    const response = await this.request(
+      `${this.inboxCommentPath(commentId)}/hide`,
+      { method: "POST" },
+    );
+    return this.parseJson(response, inboxCommentResponseSchema);
+  }
+
+  /** Show a hidden comment again on the platform. */
+  public async unhideInboxComment(
+    commentId: string,
+  ): Promise<InboxCommentResponse> {
+    const response = await this.request(
+      `${this.inboxCommentPath(commentId)}/hide`,
+      { method: "DELETE" },
+    );
+    return this.parseJson(response, inboxCommentResponseSchema);
+  }
+
+  /** Mark one comment handled, or put it back to pending. Changes post2all only. */
+  public async setInboxCommentHandled(
+    commentId: string,
+    handled: boolean,
+  ): Promise<InboxCommentResponse> {
+    const path = this.inboxCommentPath(commentId);
+    const response = await this.request(`${path}/handled`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ handled: z.boolean().parse(handled) }),
+    });
+    return this.parseJson(response, inboxCommentResponseSchema);
+  }
+
+  /**
+   * Mark every pending comment on one post handled, or put the given `ids` back to pending.
+   * Changes post2all only.
+   */
+  public async setInboxPostCommentsHandled(
+    input: SetInboxPostCommentsHandledInput,
+  ): Promise<SetInboxPostCommentsHandledResponse> {
+    input = setInboxPostCommentsHandledInputSchema.parse(input);
+    const response = await this.request("/inbox/comments/handled", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(input),
+    });
+    return this.parseJson(response, setInboxPostCommentsHandledResponseSchema);
+  }
+
+  /** Delete the comment on the platform. This cannot be undone. */
+  public async deleteInboxComment(
+    commentId: string,
+  ): Promise<DeleteInboxCommentResponse> {
+    const response = await this.request(this.inboxCommentPath(commentId), {
+      method: "DELETE",
+    });
+    return this.parseJson(response, deleteInboxCommentResponseSchema);
+  }
+
+  /** Fetch new comments for one account now. Allowed once every 60 seconds per account. */
+  public async syncInboxComments(
+    accountId: string,
+  ): Promise<InboxCommentSyncResponse> {
+    const response = await this.request("/inbox/comments/sync", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        accountId: this.requiredId(accountId, "accountId"),
+      }),
+    });
+    return this.parseJson(response, inboxCommentSyncResponseSchema);
+  }
+
+  private requiredId(value: string, name: string): string {
+    if (!value) {
+      throw new Post2allApiError(`${name} is required`, {
+        status: 400,
+        code: "INVALID_REQUEST",
+      });
+    }
+    return value;
+  }
+
+  private inboxConversationPath(conversationId: string): string {
+    return `/inbox/conversations/${encodeURIComponent(this.requiredId(conversationId, "conversationId"))}`;
+  }
+
+  private inboxCommentPath(commentId: string): string {
+    return `/inbox/comments/${encodeURIComponent(this.requiredId(commentId, "commentId"))}`;
   }
 
   private async request(

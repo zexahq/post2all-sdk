@@ -1230,6 +1230,9 @@ export const WEBHOOK_EVENT_TYPES = [
   "billing.x_spend_100",
   "billing.suspended",
   "billing.restored",
+  "comment.received",
+  "message.received",
+  "message.sent",
 ] as const;
 
 export const webhookEventTypeSchema = z.enum(WEBHOOK_EVENT_TYPES);
@@ -1618,6 +1621,8 @@ export type ApiErrorBody = {
   error?: {
     code?: string;
     message?: string;
+    /** Extra facts some codes carry, such as `windowExpiredAt` on `MESSAGING_WINDOW_CLOSED`. */
+    details?: Record<string, unknown>;
     issues?: ApiValidationIssue[];
   };
 };
@@ -1913,4 +1918,603 @@ export type DeleteCommentAutomationResponse = z.infer<
 >;
 export type ListCommentAutomationDeliveriesResponse = z.infer<
   typeof listCommentAutomationDeliveriesResponseSchema
+>;
+
+// ─── Inbox (DMs) and Engagement (comments) ───────────────────────────────────
+
+/** Platforms with DMs in the Inbox. */
+export const INBOX_PLATFORMS = ["instagram", "bluesky"] as const;
+/** Platforms with comments in Engagement. Threads comments are not available. */
+export const ENGAGEMENT_PLATFORMS = [
+  "instagram",
+  "facebook",
+  "bluesky",
+] as const;
+
+/** Error codes the conversation endpoints can return, besides the general API codes. */
+export const INBOX_ERROR_CODES = [
+  "INVALID_REQUEST",
+  "CONVERSATION_NOT_FOUND",
+  "ACCOUNT_NOT_FOUND",
+  "ACCOUNT_NOT_ELIGIBLE",
+  "ACCOUNT_RECONNECT_REQUIRED",
+  "MESSAGING_WINDOW_CLOSED",
+  "RATE_LIMITED",
+  "IDEMPOTENCY_CONFLICT",
+  "IDEMPOTENCY_IN_PROGRESS",
+  "PROVIDER_ERROR",
+] as const;
+export type InboxErrorCode = (typeof INBOX_ERROR_CODES)[number];
+
+/** Error codes the comment endpoints can return, besides the general API codes. */
+export const ENGAGEMENT_ERROR_CODES = [
+  "INVALID_REQUEST",
+  "COMMENT_NOT_FOUND",
+  "ACCOUNT_NOT_FOUND",
+  "ACCOUNT_NOT_ELIGIBLE",
+  "ACCOUNT_DISCONNECTED",
+  "ACCOUNT_RECONNECT_REQUIRED",
+  "ACTION_NOT_SUPPORTED",
+  "RATE_LIMITED",
+  "IDEMPOTENCY_CONFLICT",
+  "IDEMPOTENCY_IN_PROGRESS",
+  "PROVIDER_ERROR",
+] as const;
+export type EngagementErrorCode = (typeof ENGAGEMENT_ERROR_CODES)[number];
+
+export const INBOX_MESSAGE_TEXT_MAX_LENGTH = 1000;
+export const INBOX_MESSAGE_MAX_BUTTONS = 3;
+export const INBOX_MESSAGE_MAX_QUICK_REPLIES = 13;
+export const INBOX_MESSAGE_BUTTON_TITLE_MAX_LENGTH = 20;
+/** Hard ceiling for a comment reply; each platform has its own smaller limit. */
+export const ENGAGEMENT_REPLY_MAX_LENGTH = 8000;
+/** Most ids one post-wide handled call accepts or returns. */
+export const ENGAGEMENT_POST_HANDLED_MAX_IDS = 10_000;
+
+const inboxIdSchema = z.string().trim().min(1);
+const inboxCursorSchema = z.string().min(1).max(512);
+const inboxLimitSchema = z.number().int().min(1).max(100);
+
+/** A value from a known list, or one a newer API added. */
+function openEnum<const T extends readonly [string, ...string[]]>(values: T) {
+  return z.union([z.enum(values), z.string()]);
+}
+
+export const inboxPlatformSchema = z.enum(INBOX_PLATFORMS);
+export const engagementPlatformSchema = z.enum(ENGAGEMENT_PLATFORMS);
+export const inboxConversationStatusSchema = z.enum(["active", "archived"]);
+
+// Requests
+
+export const listInboxConversationsInputSchema = z
+  .object({
+    profileId: inboxIdSchema.optional(),
+    accountId: inboxIdSchema.optional(),
+    platform: inboxPlatformSchema.optional(),
+    /** Default `active`. */
+    status: z.enum(["active", "archived", "all"]).optional(),
+    /** `needs_reply`: the person wrote last. `automated`: only a comment automation talked there. */
+    view: z.enum(["needs_reply", "unread", "all", "automated"]).optional(),
+    unread: z.boolean().optional(),
+    cursor: inboxCursorSchema.optional(),
+    limit: inboxLimitSchema.optional(),
+  })
+  .strict();
+
+export const updateInboxConversationInputSchema = z
+  .object({ status: inboxConversationStatusSchema })
+  .strict();
+
+export const listInboxMessagesInputSchema = z
+  .object({
+    cursor: inboxCursorSchema.optional(),
+    limit: inboxLimitSchema.optional(),
+  })
+  .strict();
+
+const inboxButtonTitleSchema = z
+  .string()
+  .trim()
+  .min(1)
+  .max(INBOX_MESSAGE_BUTTON_TITLE_MAX_LENGTH);
+const inboxPayloadSchema = z.string().trim().min(1).max(1000);
+
+export const inboxMessageButtonSchema = z.discriminatedUnion("type", [
+  z
+    .object({
+      type: z.literal("url"),
+      title: inboxButtonTitleSchema,
+      url: z
+        .string()
+        .url()
+        .max(2048)
+        .refine(
+          (value) => value.startsWith("https://"),
+          "Button URLs must use HTTPS",
+        ),
+    })
+    .strict(),
+  z
+    .object({
+      type: z.literal("postback"),
+      title: inboxButtonTitleSchema,
+      payload: inboxPayloadSchema,
+    })
+    .strict(),
+]);
+
+export const inboxQuickReplySchema = z
+  .object({ title: inboxButtonTitleSchema, payload: inboxPayloadSchema })
+  .strict();
+
+/**
+ * A DM in an existing conversation. Buttons and quick replies are Instagram only and cannot
+ * be combined. The API checks the platform's own text limit.
+ */
+export const sendInboxMessageInputSchema = z
+  .object({
+    message: z.string().trim().min(1).max(INBOX_MESSAGE_TEXT_MAX_LENGTH),
+    buttons: z
+      .array(inboxMessageButtonSchema)
+      .min(1)
+      .max(INBOX_MESSAGE_MAX_BUTTONS)
+      .optional(),
+    quickReplies: z
+      .array(inboxQuickReplySchema)
+      .min(1)
+      .max(INBOX_MESSAGE_MAX_QUICK_REPLIES)
+      .optional(),
+  })
+  .strict()
+  .refine((value) => !(value.buttons && value.quickReplies), {
+    message: "Send buttons or quickReplies, not both.",
+  });
+
+export const inboxUnreadCountInputSchema = z
+  .object({
+    profileId: inboxIdSchema.optional(),
+    accountId: inboxIdSchema.optional(),
+  })
+  .strict();
+
+const inboxCommentFilterShape = {
+  profileId: inboxIdSchema.optional(),
+  accountId: inboxIdSchema.optional(),
+  platform: engagementPlatformSchema.optional(),
+};
+
+export const listInboxCommentsInputSchema = z
+  .object({
+    ...inboxCommentFilterShape,
+    /** Default `pending`. */
+    status: z.enum(["pending", "handled", "all"]).optional(),
+    /** The platform's post id (`platformPostId` from `listInboxCommentPosts`). */
+    postId: inboxIdSchema.optional(),
+    /** Also return the account's own comments and replies. */
+    includeOwn: z.boolean().optional(),
+    /** `true`: only comments hidden on the platform. `false`: only visible ones. */
+    hidden: z.boolean().optional(),
+    cursor: inboxCursorSchema.optional(),
+    limit: inboxLimitSchema.optional(),
+  })
+  .strict();
+
+export const listInboxCommentPostsInputSchema = z
+  .object({
+    ...inboxCommentFilterShape,
+    /** Keeps posts with at least one comment of that status. Default `all`. */
+    status: z.enum(["pending", "handled", "all"]).optional(),
+    hidden: z.boolean().optional(),
+    cursor: inboxCursorSchema.optional(),
+    limit: inboxLimitSchema.optional(),
+  })
+  .strict();
+
+export const inboxCommentSummaryInputSchema = z
+  .object(inboxCommentFilterShape)
+  .strict();
+
+export const replyToInboxCommentInputSchema = z
+  .object({
+    message: z.string().trim().min(1).max(ENGAGEMENT_REPLY_MAX_LENGTH),
+  })
+  .strict();
+
+/**
+ * `handled: true` marks every pending comment on the post handled. `handled: false` puts the
+ * given `ids` back to pending (the ids the first call returned).
+ */
+export const setInboxPostCommentsHandledInputSchema = z
+  .object({
+    ...inboxCommentFilterShape,
+    /** The platform's post id (`platformPostId` from `listInboxCommentPosts`). */
+    postId: inboxIdSchema,
+    handled: z.boolean(),
+    ids: z
+      .array(inboxIdSchema)
+      .min(1)
+      .max(ENGAGEMENT_POST_HANDLED_MAX_IDS)
+      .optional(),
+  })
+  .strict()
+  .refine((value) => value.handled || value.ids !== undefined, {
+    message: "Pass the ids to put back to pending.",
+    path: ["ids"],
+  });
+
+// Responses
+
+const inboxPaginationSchema = z.object({
+  hasMore: z.boolean(),
+  nextCursor: z.string().nullable(),
+});
+
+export const inboxFailedAccountSchema = z.object({
+  accountId: z.string(),
+  code: z.string(),
+  error: z.string(),
+});
+
+export const inboxConversationSchema = z.object({
+  id: z.string(),
+  platform: openEnum(INBOX_PLATFORMS),
+  accountId: z.string(),
+  account: z.object({
+    id: z.string(),
+    username: z.string().nullable(),
+    displayName: z.string().nullable(),
+    avatarUrl: z.string().nullable(),
+    status: z.string(),
+  }),
+  participant: z.object({
+    /** The platform's id for the person. */
+    id: z.string(),
+    username: z.string().nullable(),
+    name: z.string().nullable(),
+    avatarUrl: z.string().nullable(),
+    /** Null until the platform reveals it. */
+    followsBusiness: z.boolean().nullable(),
+  }),
+  status: openEnum(["active", "archived"]),
+  unreadCount: z.number(),
+  /** The person wrote after the account's last message. */
+  needsReply: z.boolean(),
+  /** Only a comment automation talked here. */
+  automationOnly: z.boolean(),
+  lastMessage: z
+    .object({
+      text: z.string().nullable(),
+      direction: openEnum(["inbound", "outbound"]),
+      createdAt: z.string(),
+    })
+    .nullable(),
+  /** Instagram allows replies for 24 hours after the person's last message. */
+  messagingWindow: z.object({
+    open: z.boolean(),
+    expiresAt: z.string().nullable(),
+  }),
+  canReply: z.boolean(),
+  canArchive: z.boolean(),
+  canMarkRead: z.boolean(),
+  createdAt: z.string(),
+  updatedAt: z.string(),
+});
+
+export const inboxMessageAttachmentSchema = z.object({
+  type: z.string(),
+  mimeType: z.string().nullable(),
+  /** Best URL to show. Stored copies are signed and expire after about an hour. */
+  url: z.string().nullable(),
+  storedMediaUrl: z.string().nullable(),
+  /** The platform's own URL. It expires. */
+  platformUrl: z.string().nullable(),
+  unavailableReason: z.string().nullable(),
+});
+
+export const inboxMessageSchema = z.object({
+  id: z.string(),
+  conversationId: z.string(),
+  accountId: z.string(),
+  platformMessageId: z.string().nullable(),
+  direction: openEnum(["inbound", "outbound"]),
+  /** `native_echo`: sent from the platform's own app. `automation`: sent by a comment automation. */
+  source: openEnum([
+    "webhook",
+    "sync",
+    "app_send",
+    "native_echo",
+    "automation",
+  ]),
+  status: openEnum([
+    "pending",
+    "sent",
+    "delivered",
+    "read",
+    "failed",
+    "received",
+  ]),
+  text: z.string().nullable(),
+  attachments: z.array(inboxMessageAttachmentSchema),
+  replyToPlatformMessageId: z.string().nullable(),
+  story: z
+    .object({
+      kind: openEnum(["reply", "mention"]),
+      storyId: z.string().nullable(),
+      url: z.string().nullable(),
+    })
+    .nullable(),
+  quickReplyPayload: z.string().nullable(),
+  postbackPayload: z.string().nullable(),
+  reactions: z.array(
+    z.object({
+      by: openEnum(["participant", "business"]),
+      reaction: z.string().nullable(),
+      emoji: z.string().nullable(),
+      createdAt: z.string(),
+    }),
+  ),
+  failureReason: z.string().nullable(),
+  isUnsupported: z.boolean(),
+  editedAt: z.string().nullable(),
+  deletedAt: z.string().nullable(),
+  createdAt: z.string(),
+});
+
+export const listInboxConversationsResponseSchema = z.object({
+  data: z.array(inboxConversationSchema),
+  pagination: inboxPaginationSchema,
+  /** Accounts whose conversations could not be read. */
+  meta: z.object({ failedAccounts: z.array(inboxFailedAccountSchema) }),
+});
+export const inboxConversationResponseSchema = z.object({
+  data: inboxConversationSchema,
+});
+export const listInboxMessagesResponseSchema = z.object({
+  data: z.array(inboxMessageSchema),
+  pagination: inboxPaginationSchema,
+});
+export const inboxMessageResponseSchema = z.object({
+  data: inboxMessageSchema,
+});
+export const inboxUnreadCountResponseSchema = z.object({
+  data: z.object({
+    unreadConversations: z.number(),
+    unreadMessages: z.number(),
+    /** Active conversations waiting for a reply. */
+    needsReplyConversations: z.number(),
+    accounts: z.array(
+      z.object({
+        accountId: z.string(),
+        unreadConversations: z.number(),
+        unreadMessages: z.number(),
+        needsReplyConversations: z.number(),
+      }),
+    ),
+  }),
+});
+export const inboxConversationSyncResponseSchema = z.object({
+  data: z.object({
+    accountId: z.string(),
+    status: openEnum(["queued"]),
+    /** The next sync for this account is refused before this time. */
+    nextAllowedAt: z.string(),
+  }),
+});
+
+export const inboxCommentSchema = z.object({
+  id: z.string(),
+  platform: openEnum(["instagram", "facebook", "threads", "bluesky"]),
+  kind: openEnum(["comment", "mention"]),
+  accountId: z.string(),
+  /** The platform's comment id. */
+  platformCommentId: z.string(),
+  /** Platform id of the comment this one replies to. Null for top-level comments. */
+  parentPlatformCommentId: z.string().nullable(),
+  author: z.object({
+    platformId: z.string().nullable(),
+    username: z.string().nullable(),
+    name: z.string().nullable(),
+    avatarUrl: z.string().nullable(),
+  }),
+  text: z.string(),
+  likeCount: z.number().nullable(),
+  /** Null when the platform does not report it. */
+  isHidden: z.boolean().nullable(),
+  /** Written by the connected account itself. */
+  isOwn: z.boolean(),
+  /** `pending` until marked handled, hidden on the platform, or answered by a comment automation. */
+  status: openEnum(["pending", "handled"]),
+  handledAt: z.string().nullable(),
+  post: z.object({
+    platformPostId: z.string().nullable(),
+    caption: z.string().nullable(),
+    url: z.string().nullable(),
+    thumbnailUrl: z.string().nullable(),
+  }),
+  /** What the platform allows on this comment. Check before reply, hide or delete. */
+  capabilities: z.object({
+    canReply: z.boolean(),
+    canHide: z.boolean(),
+    canDelete: z.boolean(),
+  }),
+  createdAt: z.string(),
+});
+
+export const inboxCommentPostSchema = z.object({
+  accountId: z.string(),
+  platform: openEnum(["instagram", "facebook", "threads", "bluesky"]),
+  platformPostId: z.string(),
+  caption: z.string().nullable(),
+  url: z.string().nullable(),
+  thumbnailUrl: z.string().nullable(),
+  /** Comments stored by post2all, not the platform's lifetime total. */
+  commentCount: z.number(),
+  pendingCount: z.number(),
+  lastCommentAt: z.string().nullable(),
+});
+
+export const listInboxCommentsResponseSchema = z.object({
+  data: z.array(inboxCommentSchema),
+  pagination: inboxPaginationSchema,
+  /** Accounts whose last comment sync failed. */
+  meta: z.object({ failedAccounts: z.array(inboxFailedAccountSchema) }),
+});
+export const listInboxCommentPostsResponseSchema = z.object({
+  data: z.array(inboxCommentPostSchema),
+  pagination: inboxPaginationSchema,
+  meta: z.object({ failedAccounts: z.array(inboxFailedAccountSchema) }),
+});
+export const inboxCommentSummaryResponseSchema = z.object({
+  data: z.object({
+    totalPending: z.number(),
+    accounts: z.array(
+      z.object({
+        accountId: z.string(),
+        platform: z.string(),
+        username: z.string().nullable(),
+        pending: z.number(),
+        lastSyncedAt: z.string().nullable(),
+        syncError: z.object({ code: z.string(), error: z.string() }).nullable(),
+      }),
+    ),
+  }),
+});
+export const inboxCommentResponseSchema = z.object({
+  data: inboxCommentSchema,
+});
+export const replyToInboxCommentResponseSchema = z.object({
+  data: z.object({ comment: inboxCommentSchema, reply: inboxCommentSchema }),
+});
+export const setInboxPostCommentsHandledResponseSchema = z.object({
+  data: z.object({ ids: z.array(z.string()), count: z.number() }),
+});
+export const deleteInboxCommentResponseSchema = z.object({
+  success: z.literal(true),
+});
+export const inboxCommentSyncResponseSchema = z.object({
+  data: z.object({
+    accountId: z.string(),
+    postsChecked: z.number(),
+    commentsSeen: z.number(),
+    newComments: z.number(),
+    syncedAt: z.string(),
+  }),
+});
+
+// Webhook event data
+
+/** `data` of `message.received` (inbound) and `message.sent` (outbound) webhook events. */
+export const messageWebhookDataSchema = z.object({
+  messageId: z.string(),
+  conversationId: z.string(),
+  accountId: z.string(),
+  platform: openEnum(INBOX_PLATFORMS),
+  platformMessageId: z.string().nullable(),
+  direction: openEnum(["inbound", "outbound"]),
+  source: openEnum([
+    "webhook",
+    "sync",
+    "app_send",
+    "native_echo",
+    "automation",
+  ]),
+  participant: z.object({
+    id: z.string(),
+    username: z.string().nullable(),
+    name: z.string().nullable(),
+  }),
+  text: z.string().nullable(),
+  /** `url` is the platform's own URL. It expires. */
+  attachments: z.array(
+    z.object({ type: z.string(), url: z.string().nullable() }),
+  ),
+  postbackPayload: z.string().nullable(),
+  quickReplyPayload: z.string().nullable(),
+  createdAt: z.string(),
+});
+
+/** `data` of the `comment.received` webhook event. */
+export const commentReceivedWebhookDataSchema = z.object({
+  comment: inboxCommentSchema,
+});
+
+export type InboxPlatform = z.infer<typeof inboxPlatformSchema>;
+export type EngagementPlatform = z.infer<typeof engagementPlatformSchema>;
+export type InboxConversation = z.infer<typeof inboxConversationSchema>;
+export type InboxMessage = z.infer<typeof inboxMessageSchema>;
+export type InboxMessageAttachment = z.infer<
+  typeof inboxMessageAttachmentSchema
+>;
+export type InboxMessageButton = z.infer<typeof inboxMessageButtonSchema>;
+export type InboxQuickReply = z.infer<typeof inboxQuickReplySchema>;
+export type InboxFailedAccount = z.infer<typeof inboxFailedAccountSchema>;
+export type InboxComment = z.infer<typeof inboxCommentSchema>;
+export type InboxCommentPost = z.infer<typeof inboxCommentPostSchema>;
+export type ListInboxConversationsInput = z.input<
+  typeof listInboxConversationsInputSchema
+>;
+export type UpdateInboxConversationInput = z.input<
+  typeof updateInboxConversationInputSchema
+>;
+export type ListInboxMessagesInput = z.input<
+  typeof listInboxMessagesInputSchema
+>;
+export type SendInboxMessageInput = z.input<typeof sendInboxMessageInputSchema>;
+export type InboxUnreadCountInput = z.input<typeof inboxUnreadCountInputSchema>;
+export type ListInboxCommentsInput = z.input<
+  typeof listInboxCommentsInputSchema
+>;
+export type ListInboxCommentPostsInput = z.input<
+  typeof listInboxCommentPostsInputSchema
+>;
+export type InboxCommentSummaryInput = z.input<
+  typeof inboxCommentSummaryInputSchema
+>;
+export type ReplyToInboxCommentInput = z.input<
+  typeof replyToInboxCommentInputSchema
+>;
+export type SetInboxPostCommentsHandledInput = z.input<
+  typeof setInboxPostCommentsHandledInputSchema
+>;
+export type ListInboxConversationsResponse = z.infer<
+  typeof listInboxConversationsResponseSchema
+>;
+export type InboxConversationResponse = z.infer<
+  typeof inboxConversationResponseSchema
+>;
+export type ListInboxMessagesResponse = z.infer<
+  typeof listInboxMessagesResponseSchema
+>;
+export type InboxMessageResponse = z.infer<typeof inboxMessageResponseSchema>;
+export type InboxUnreadCountResponse = z.infer<
+  typeof inboxUnreadCountResponseSchema
+>;
+export type InboxConversationSyncResponse = z.infer<
+  typeof inboxConversationSyncResponseSchema
+>;
+export type ListInboxCommentsResponse = z.infer<
+  typeof listInboxCommentsResponseSchema
+>;
+export type ListInboxCommentPostsResponse = z.infer<
+  typeof listInboxCommentPostsResponseSchema
+>;
+export type InboxCommentSummaryResponse = z.infer<
+  typeof inboxCommentSummaryResponseSchema
+>;
+export type InboxCommentResponse = z.infer<typeof inboxCommentResponseSchema>;
+export type ReplyToInboxCommentResponse = z.infer<
+  typeof replyToInboxCommentResponseSchema
+>;
+export type SetInboxPostCommentsHandledResponse = z.infer<
+  typeof setInboxPostCommentsHandledResponseSchema
+>;
+export type DeleteInboxCommentResponse = z.infer<
+  typeof deleteInboxCommentResponseSchema
+>;
+export type InboxCommentSyncResponse = z.infer<
+  typeof inboxCommentSyncResponseSchema
+>;
+export type MessageWebhookData = z.infer<typeof messageWebhookDataSchema>;
+export type CommentReceivedWebhookData = z.infer<
+  typeof commentReceivedWebhookDataSchema
 >;

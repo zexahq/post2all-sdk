@@ -31,3 +31,23 @@ export class Post2allApiError extends Error {
     this.metadata = options.metadata;
   }
 }
+
+/**
+ * When Instagram's 24-hour reply window closed, from a `MESSAGING_WINDOW_CLOSED` error.
+ * `undefined` for any other error, or when the API did not say.
+ */
+export function messagingWindowExpiredAt(
+  error: unknown,
+): string | null | undefined {
+  if (
+    !(error instanceof Post2allApiError) ||
+    error.code !== "MESSAGING_WINDOW_CLOSED"
+  ) {
+    return undefined;
+  }
+  const body = error.details as
+    | { error?: { details?: { windowExpiredAt?: unknown } } }
+    | undefined;
+  const value = body?.error?.details?.windowExpiredAt;
+  return typeof value === "string" || value === null ? value : undefined;
+}

@@ -6,6 +6,7 @@ export {
 } from "./client.js";
 export {
   Post2allApiError,
+  messagingWindowExpiredAt,
   type Post2allApiErrorOptions,
   type Post2allResponseMetadata,
 } from "./errors.js";

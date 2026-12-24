@@ -347,6 +347,88 @@ For every post of the account, including posts published later or outside post2a
 
 `status` is `on`, `paused`, `needs_attention` (post2all paused it; see `pausedReason`), or `waiting`. Instagram accepts one private reply per comment and only within 7 days of the comment, so only new comments are answered.
 
+## Inbox and Engagement (DMs and comments)
+
+Inbox covers DMs on Instagram and Bluesky. Engagement covers comments on Instagram, Facebook Pages and Bluesky. Threads comments are not available. The workspace owner turns Inbox and Engagement on for each account in the post2all app. Accounts without it return nothing in lists, and actions on them fail with `ACCOUNT_NOT_ELIGIBLE`.
+
+```ts
+import { Post2allApiError, messagingWindowExpiredAt } from "@post2all/sdk";
+
+const {
+  data: conversations,
+  pagination,
+  meta,
+} = await client.listInboxConversations({ view: "needs_reply", limit: 25 });
+// meta.failedAccounts lists accounts that could not be read.
+
+const conversation = conversations[0];
+const { data: messages } = await client.listInboxMessages(conversation.id);
+
+try {
+  const { data: message } = await client.sendInboxMessage(
+    conversation.id,
+    { message: "Thanks for reaching out. It ships on Monday." },
+    { idempotencyKey: `reply-${conversation.id}-1` },
+  );
+} catch (error) {
+  if (
+    error instanceof Post2allApiError &&
+    error.code === "MESSAGING_WINDOW_CLOSED"
+  ) {
+    // Do not retry. The person has to write first.
+    console.log("Window closed at", messagingWindowExpiredAt(error));
+  }
+}
+
+await client.markInboxConversationRead(conversation.id);
+await client.updateInboxConversation(conversation.id, { status: "archived" });
+const { data: unread } = await client.getInboxUnreadCount();
+```
+
+Instagram allows a DM only for 24 hours after the person's last message. Check `conversation.messagingWindow` and `conversation.canReply` first. There is no way to start a new conversation. Instagram messages take up to 3 `buttons` or up to 13 `quickReplies`, never both. Bluesky takes neither. Reading messages marks nothing read. `markInboxConversationRead()` and archiving change post2all only, except that on Bluesky marking read also clears the account's own unread state.
+
+```ts
+const { data: comments } = await client.listInboxComments({
+  status: "pending",
+  platform: "instagram",
+});
+const comment = comments[0];
+
+if (comment.capabilities.canReply) {
+  const { data } = await client.replyToInboxComment(
+    comment.id,
+    { message: "Thank you!" },
+    { idempotencyKey: `reply-${comment.id}` },
+  );
+  // data.comment is now handled. data.reply is the new public reply.
+}
+
+await client.hideInboxComment(comment.id); // unhideInboxComment() shows it again
+await client.setInboxCommentHandled(comment.id, true);
+await client.deleteInboxComment(comment.id); // deletes it on the platform
+
+const { data: posts } = await client.listInboxCommentPosts({
+  status: "pending",
+});
+const { data: changed } = await client.setInboxPostCommentsHandled({
+  postId: posts[0].platformPostId,
+  handled: true,
+});
+// Undo with { postId, handled: false, ids: changed.ids }.
+
+const { data: summary } = await client.getInboxCommentSummary();
+```
+
+Replying, hiding and deleting act on the platform. Check `comment.capabilities` first; an action the platform does not allow fails with `ACTION_NOT_SUPPORTED`. Handled state lives in post2all only. A reply marks the comment handled.
+
+Pass `idempotencyKey` to `sendInboxMessage()` and `replyToInboxComment()`. A timed-out request may still have sent the message, and a retry with the same key cannot send it twice. A replay sets `idempotencyReplayed` in the `onResponse` metadata.
+
+`syncInboxConversations(accountId)` queues a DM sync, once every 2 minutes per account. `syncInboxComments(accountId)` fetches new comments right away, once every 60 seconds per account. Both fail with `RATE_LIMITED` when called sooner; wait for `retryAfterSeconds` and do not loop. post2all already keeps both up to date on its own.
+
+Error codes for these methods are exported as `INBOX_ERROR_CODES` and `ENGAGEMENT_ERROR_CODES`: `CONVERSATION_NOT_FOUND`, `COMMENT_NOT_FOUND`, `ACCOUNT_NOT_FOUND`, `ACCOUNT_NOT_ELIGIBLE`, `ACCOUNT_RECONNECT_REQUIRED`, `ACCOUNT_DISCONNECTED`, `MESSAGING_WINDOW_CLOSED`, `ACTION_NOT_SUPPORTED`, `RATE_LIMITED`, `IDEMPOTENCY_CONFLICT`, `IDEMPOTENCY_IN_PROGRESS` and `PROVIDER_ERROR`.
+
+Message and comment text is your customers' data. Stored attachment URLs are signed and expire after about an hour.
+
 ## Credit billing and publishing capacity
 
 Organizations manually onboarded onto credit billing can inspect their prepaid access and selected-account rolling publishing capacity:
@@ -376,6 +458,28 @@ const valid = verifyWebhookSignature({
 ```
 
 The dashboard shows the signing secret only once after endpoint creation. Deliveries are at least once; store the secret server-side and deduplicate on the stable event ID.
+
+`WEBHOOK_EVENT_TYPES` lists every event type. Three cover the Inbox and Engagement: `message.received` (a person sent a DM), `message.sent` (a DM went out from post2all, an automation, or the Instagram or Bluesky app) and `comment.received` (a new comment that is not the account's own). Parse the envelope, then the event's `data`:
+
+```ts
+import {
+  commentReceivedWebhookDataSchema,
+  messageWebhookDataSchema,
+  webhookEventEnvelopeSchema,
+} from "@post2all/sdk";
+
+const event = webhookEventEnvelopeSchema.parse(JSON.parse(rawBody));
+if (event.type === "message.received" || event.type === "message.sent") {
+  const message = messageWebhookDataSchema.parse(event.data);
+  console.log(message.conversationId, message.text);
+}
+if (event.type === "comment.received") {
+  const { comment } = commentReceivedWebhookDataSchema.parse(event.data);
+  console.log(comment.id, comment.text);
+}
+```
+
+`webhookEventEnvelopeSchema` accepts only the event types this SDK version knows. SDK versions before 0.5.0 reject the three new types, so upgrade before you subscribe an endpoint to them.
 
 Use `onResponse` to collect request IDs and request-quota metadata without changing any method's return shape:
 
@@ -538,12 +642,29 @@ const { media } = await client.uploadMediaFromUrl(
 - `updateCommentAutomation(automationId, input)` — rules, `enabled` (pause/resume), and `excludedPostIds`
 - `deleteCommentAutomation(automationId)`
 - `listCommentAutomationDeliveries(automationId, input?)`
+- `listInboxConversations(input?)` — DM conversations on Instagram and Bluesky
+- `getInboxConversation(conversationId)`
+- `updateInboxConversation(conversationId, { status })` — `archived` or `active`
+- `listInboxMessages(conversationId, input?)` — newest first
+- `sendInboxMessage(conversationId, input, options?)` — DM in an existing conversation; pass `idempotencyKey`
+- `markInboxConversationRead(conversationId)`
+- `syncInboxConversations(accountId)` — once every 2 minutes per account
+- `getInboxUnreadCount(input?)`
+- `listInboxComments(input?)` — comments on Instagram, Facebook Pages and Bluesky
+- `listInboxCommentPosts(input?)` — posts that have comments
+- `getInboxCommentSummary(input?)`
+- `replyToInboxComment(commentId, { message }, options?)` — public reply; pass `idempotencyKey`
+- `hideInboxComment(commentId)` / `unhideInboxComment(commentId)`
+- `setInboxCommentHandled(commentId, handled)`
+- `setInboxPostCommentsHandled({ postId, handled, ids? })`
+- `deleteInboxComment(commentId)` — deletes the comment on the platform
+- `syncInboxComments(accountId)` — once every 60 seconds per account
 
 Use `getPost(postId)` first and check `target.deletion.available`. When it is `false`, `target.deletion.reason` explains why. This runtime state already includes platform rollout, account state, provider IDs, and time limits. Private rollout platforms are never unlocked through API keys.
 
 ## Errors
 
-All API and response-validation failures throw `Post2allApiError`. Validation error responses may include field-level issues such as `targets.0.settings.channelId`.
+All API and response-validation failures throw `Post2allApiError`. Validation error responses may include field-level issues such as `targets.0.settings.channelId`. `error.details` holds the API's error body. `messagingWindowExpiredAt(error)` reads when the reply window closed from a `MESSAGING_WINDOW_CLOSED` error.
 
 ## Changelog
 

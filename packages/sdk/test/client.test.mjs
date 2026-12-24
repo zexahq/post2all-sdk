@@ -3,8 +3,14 @@ import { createHmac } from "node:crypto";
 import test from "node:test";
 
 import {
+  Post2allApiError,
   Post2allClient,
+  WEBHOOK_EVENT_TYPES,
+  commentReceivedWebhookDataSchema,
+  messageWebhookDataSchema,
+  messagingWindowExpiredAt,
   postMediaInputSchema,
+  webhookEventEnvelopeSchema,
   verifyWebhookSignature,
 } from "../dist/index.js";
 
@@ -1308,4 +1314,546 @@ test("automations on all posts: scope, left-out posts, and older responses", asy
     await assert.rejects(() => client.createCommentAutomation(invalid));
   }
   assert.equal(calls.length, 3);
+});
+
+function inboxConversationFixture(overrides = {}) {
+  return {
+    id: "conversation-1",
+    platform: "instagram",
+    accountId: "account-1",
+    account: {
+      id: "account-1",
+      username: "creator",
+      displayName: null,
+      avatarUrl: null,
+      status: "active",
+    },
+    participant: {
+      id: "igsid-1",
+      username: "fan",
+      name: null,
+      avatarUrl: null,
+      followsBusiness: null,
+    },
+    status: "active",
+    unreadCount: 2,
+    needsReply: true,
+    automationOnly: false,
+    lastMessage: {
+      text: "Is this in stock?",
+      direction: "inbound",
+      createdAt: "2026-12-20T10:00:00.000Z",
+    },
+    messagingWindow: { open: true, expiresAt: "2026-12-21T10:00:00.000Z" },
+    canReply: true,
+    canArchive: true,
+    canMarkRead: true,
+    createdAt: "2026-12-19T10:00:00.000Z",
+    updatedAt: "2026-12-20T10:00:00.000Z",
+    ...overrides,
+  };
+}
+
+function inboxMessageFixture(overrides = {}) {
+  return {
+    id: "message-1",
+    conversationId: "conversation-1",
+    accountId: "account-1",
+    platformMessageId: "mid-1",
+    direction: "outbound",
+    source: "app_send",
+    status: "sent",
+    text: "Yes, it is.",
+    attachments: [],
+    replyToPlatformMessageId: null,
+    story: null,
+    quickReplyPayload: null,
+    postbackPayload: null,
+    reactions: [],
+    failureReason: null,
+    isUnsupported: false,
+    editedAt: null,
+    deletedAt: null,
+    createdAt: "2026-12-20T10:05:00.000Z",
+    ...overrides,
+  };
+}
+
+function inboxCommentFixture(overrides = {}) {
+  return {
+    id: "comment-1",
+    platform: "instagram",
+    kind: "comment",
+    accountId: "account-1",
+    platformCommentId: "1790",
+    parentPlatformCommentId: null,
+    author: {
+      platformId: "55",
+      username: "fan",
+      name: null,
+      avatarUrl: null,
+    },
+    text: "Love this",
+    likeCount: 1,
+    isHidden: false,
+    isOwn: false,
+    status: "pending",
+    handledAt: null,
+    post: {
+      platformPostId: "1789",
+      caption: "New drop",
+      url: "https://www.instagram.com/p/ABC/",
+      thumbnailUrl: null,
+    },
+    capabilities: { canReply: true, canHide: true, canDelete: true },
+    createdAt: "2026-12-20T09:00:00.000Z",
+    ...overrides,
+  };
+}
+
+function inboxTestClient(respond) {
+  const calls = [];
+  const client = new Post2allClient({
+    apiKey: "amp_test",
+    baseUrl: "https://example.test/api/v1",
+    fetchImplementation: async (url, init) => {
+      const headers = new Headers(init?.headers);
+      const call = {
+        url: String(url),
+        path: new URL(String(url)).pathname.replace("/api/v1", ""),
+        method: init?.method ?? "GET",
+        body: init?.body ? JSON.parse(init.body) : undefined,
+        idempotencyKey: headers.get("idempotency-key"),
+        requestId: headers.get("x-request-id"),
+        profileId: headers.get("x-profile-id"),
+      };
+      calls.push(call);
+      return respond(call);
+    },
+  }).forProfile("profile-1");
+  return { client, calls };
+}
+
+test("inbox conversation methods use the public endpoints", async () => {
+  const { client, calls } = inboxTestClient((call) => {
+    if (call.path === "/inbox/unread-count") {
+      return Response.json({
+        data: {
+          unreadConversations: 1,
+          unreadMessages: 2,
+          needsReplyConversations: 1,
+          accounts: [
+            {
+              accountId: "account-1",
+              unreadConversations: 1,
+              unreadMessages: 2,
+              needsReplyConversations: 1,
+            },
+          ],
+        },
+      });
+    }
+    if (call.path === "/inbox/conversations/sync") {
+      return Response.json(
+        {
+          data: {
+            accountId: "account-1",
+            status: "queued",
+            nextAllowedAt: "2026-12-20T10:02:00.000Z",
+          },
+        },
+        { status: 202 },
+      );
+    }
+    if (call.path.endsWith("/messages")) {
+      return call.method === "POST"
+        ? Response.json({ data: inboxMessageFixture() }, { status: 201 })
+        : Response.json({
+            data: [
+              inboxMessageFixture({
+                // Values and fields a newer API may add must not break parsing.
+                source: "future_source",
+                futureField: true,
+              }),
+            ],
+            pagination: { hasMore: false, nextCursor: null },
+          });
+    }
+    if (call.path === "/inbox/conversations") {
+      return Response.json({
+        data: [inboxConversationFixture()],
+        pagination: { hasMore: true, nextCursor: "cursor-2" },
+        meta: {
+          failedAccounts: [
+            {
+              accountId: "account-2",
+              code: "ACCOUNT_RECONNECT_REQUIRED",
+              error: "Reconnect the account.",
+            },
+          ],
+        },
+      });
+    }
+    return Response.json({
+      data: inboxConversationFixture(
+        call.method === "PUT" ? { status: call.body.status } : {},
+      ),
+    });
+  });
+
+  const list = await client.listInboxConversations({
+    accountId: "account-1",
+    platform: "instagram",
+    status: "all",
+    view: "needs_reply",
+    unread: true,
+    limit: 10,
+  });
+  const fetched = await client.getInboxConversation("conversation-1");
+  const archived = await client.updateInboxConversation("conversation-1", {
+    status: "archived",
+  });
+  const messages = await client.listInboxMessages("conversation-1", {
+    cursor: "c1",
+    limit: 5,
+  });
+  const sent = await client.sendInboxMessage(
+    "conversation-1",
+    {
+      message: "Yes, it is.",
+      quickReplies: [{ title: "Thanks", payload: "THANKS" }],
+    },
+    { idempotencyKey: "send-1", requestId: "req-1" },
+  );
+  const read = await client.markInboxConversationRead("conversation-1");
+  const sync = await client.syncInboxConversations("account-1");
+  const unread = await client.getInboxUnreadCount({ accountId: "account-1" });
+
+  assert.deepEqual(
+    calls.map(({ url, method }) => [method, url]),
+    [
+      [
+        "GET",
+        "https://example.test/api/v1/inbox/conversations?accountId=account-1&platform=instagram&status=all&view=needs_reply&unread=true&limit=10",
+      ],
+      ["GET", "https://example.test/api/v1/inbox/conversations/conversation-1"],
+      ["PUT", "https://example.test/api/v1/inbox/conversations/conversation-1"],
+      [
+        "GET",
+        "https://example.test/api/v1/inbox/conversations/conversation-1/messages?cursor=c1&limit=5",
+      ],
+      [
+        "POST",
+        "https://example.test/api/v1/inbox/conversations/conversation-1/messages",
+      ],
+      [
+        "POST",
+        "https://example.test/api/v1/inbox/conversations/conversation-1/read",
+      ],
+      ["POST", "https://example.test/api/v1/inbox/conversations/sync"],
+      [
+        "GET",
+        "https://example.test/api/v1/inbox/unread-count?accountId=account-1",
+      ],
+    ],
+  );
+  assert.equal(calls[0].profileId, "profile-1");
+  assert.deepEqual(calls[2].body, { status: "archived" });
+  assert.deepEqual(calls[4].body, {
+    message: "Yes, it is.",
+    quickReplies: [{ title: "Thanks", payload: "THANKS" }],
+  });
+  assert.equal(calls[4].idempotencyKey, "send-1");
+  assert.equal(calls[4].requestId, "req-1");
+  assert.equal(calls[5].body, undefined);
+  assert.equal(calls[5].idempotencyKey, null);
+  assert.deepEqual(calls[6].body, { accountId: "account-1" });
+  assert.equal(list.pagination.nextCursor, "cursor-2");
+  assert.equal(list.meta.failedAccounts[0].accountId, "account-2");
+  assert.equal(list.data[0].messagingWindow.open, true);
+  assert.equal(fetched.data.participant.username, "fan");
+  assert.equal(archived.data.status, "archived");
+  assert.equal(messages.data[0].source, "future_source");
+  assert.equal(sent.data.status, "sent");
+  assert.equal(read.data.id, "conversation-1");
+  assert.equal(sync.data.status, "queued");
+  assert.equal(unread.data.accounts[0].unreadMessages, 2);
+});
+
+test("sendInboxMessage validates input and surfaces MESSAGING_WINDOW_CLOSED", async () => {
+  const { client, calls } = inboxTestClient(() =>
+    Response.json(
+      {
+        error: {
+          code: "MESSAGING_WINDOW_CLOSED",
+          message: "The 24-hour reply window is closed.",
+          details: { windowExpiredAt: "2026-12-19T10:00:00.000Z" },
+        },
+      },
+      { status: 422 },
+    ),
+  );
+
+  await assert.rejects(() => client.sendInboxMessage("", { message: "Hi" }));
+  await assert.rejects(() =>
+    client.sendInboxMessage("conversation-1", { message: "  " }),
+  );
+  await assert.rejects(() =>
+    client.sendInboxMessage("conversation-1", {
+      message: "Pick one",
+      buttons: [{ type: "url", title: "Shop", url: "https://example.com" }],
+      quickReplies: [{ title: "Yes", payload: "YES" }],
+    }),
+  );
+  await assert.rejects(() =>
+    client.sendInboxMessage("conversation-1", {
+      message: "Shop",
+      buttons: [{ type: "url", title: "Shop", url: "http://example.com" }],
+    }),
+  );
+  assert.equal(calls.length, 0);
+
+  await assert.rejects(
+    () => client.sendInboxMessage("conversation-1", { message: "Hi" }),
+    (error) => {
+      assert.ok(error instanceof Post2allApiError);
+      assert.equal(error.code, "MESSAGING_WINDOW_CLOSED");
+      assert.equal(error.status, 422);
+      assert.equal(messagingWindowExpiredAt(error), "2026-12-19T10:00:00.000Z");
+      return true;
+    },
+  );
+  assert.equal(calls.length, 1);
+  assert.equal(messagingWindowExpiredAt(new Error("other")), undefined);
+});
+
+test("inbox comment methods use the public endpoints", async () => {
+  const { client, calls } = inboxTestClient((call) => {
+    if (call.path === "/inbox/comments/posts") {
+      return Response.json({
+        data: [
+          {
+            accountId: "account-1",
+            platform: "instagram",
+            platformPostId: "1789",
+            caption: "New drop",
+            url: null,
+            thumbnailUrl: null,
+            commentCount: 4,
+            pendingCount: 3,
+            lastCommentAt: "2026-12-20T09:00:00.000Z",
+          },
+        ],
+        pagination: { hasMore: false, nextCursor: null },
+        meta: { failedAccounts: [] },
+      });
+    }
+    if (call.path === "/inbox/comments/summary") {
+      return Response.json({
+        data: {
+          totalPending: 3,
+          accounts: [
+            {
+              accountId: "account-1",
+              platform: "instagram",
+              username: "creator",
+              pending: 3,
+              lastSyncedAt: null,
+              syncError: { code: "PROVIDER_ERROR", error: "Try again later." },
+            },
+          ],
+        },
+      });
+    }
+    if (call.path === "/inbox/comments/sync") {
+      return Response.json({
+        data: {
+          accountId: "account-1",
+          postsChecked: 5,
+          commentsSeen: 12,
+          newComments: 2,
+          syncedAt: "2026-12-20T10:00:00.000Z",
+        },
+      });
+    }
+    if (call.path === "/inbox/comments/handled") {
+      return Response.json({ data: { ids: ["comment-1"], count: 1 } });
+    }
+    if (call.path === "/inbox/comments") {
+      return Response.json({
+        data: [inboxCommentFixture()],
+        pagination: { hasMore: true, nextCursor: "cursor-2" },
+        meta: {
+          failedAccounts: [
+            {
+              accountId: "account-2",
+              code: "MISSING_PERMISSION",
+              error: "Reconnect with comment permissions.",
+            },
+          ],
+        },
+      });
+    }
+    if (call.path.endsWith("/reply")) {
+      return Response.json(
+        {
+          data: {
+            comment: inboxCommentFixture({ status: "handled" }),
+            reply: inboxCommentFixture({ id: "comment-2", isOwn: true }),
+          },
+        },
+        { status: 201 },
+      );
+    }
+    if (call.path.endsWith("/hide")) {
+      return Response.json({
+        data: inboxCommentFixture({ isHidden: call.method === "POST" }),
+      });
+    }
+    if (call.path.endsWith("/handled")) {
+      return Response.json({
+        data: inboxCommentFixture({
+          status: call.body.handled ? "handled" : "pending",
+        }),
+      });
+    }
+    return Response.json({ success: true });
+  });
+
+  const list = await client.listInboxComments({
+    platform: "facebook",
+    status: "all",
+    postId: "1789",
+    includeOwn: true,
+    hidden: false,
+    limit: 20,
+  });
+  const posts = await client.listInboxCommentPosts({ status: "pending" });
+  const summary = await client.getInboxCommentSummary({
+    accountId: "account-1",
+  });
+  const reply = await client.replyToInboxComment(
+    "comment-1",
+    { message: "Thank you!" },
+    { idempotencyKey: "reply-1" },
+  );
+  const hidden = await client.hideInboxComment("comment-1");
+  const shown = await client.unhideInboxComment("comment-1");
+  const handled = await client.setInboxCommentHandled("comment-1", true);
+  const postHandled = await client.setInboxPostCommentsHandled({
+    postId: "1789",
+    handled: true,
+  });
+  const deleted = await client.deleteInboxComment("comment-1");
+  const sync = await client.syncInboxComments("account-1");
+
+  assert.deepEqual(
+    calls.map(({ url, method }) => [method, url]),
+    [
+      [
+        "GET",
+        "https://example.test/api/v1/inbox/comments?platform=facebook&status=all&postId=1789&includeOwn=true&hidden=false&limit=20",
+      ],
+      [
+        "GET",
+        "https://example.test/api/v1/inbox/comments/posts?status=pending",
+      ],
+      [
+        "GET",
+        "https://example.test/api/v1/inbox/comments/summary?accountId=account-1",
+      ],
+      ["POST", "https://example.test/api/v1/inbox/comments/comment-1/reply"],
+      ["POST", "https://example.test/api/v1/inbox/comments/comment-1/hide"],
+      ["DELETE", "https://example.test/api/v1/inbox/comments/comment-1/hide"],
+      ["POST", "https://example.test/api/v1/inbox/comments/comment-1/handled"],
+      ["POST", "https://example.test/api/v1/inbox/comments/handled"],
+      ["DELETE", "https://example.test/api/v1/inbox/comments/comment-1"],
+      ["POST", "https://example.test/api/v1/inbox/comments/sync"],
+    ],
+  );
+  assert.equal(calls[0].profileId, "profile-1");
+  assert.deepEqual(calls[3].body, { message: "Thank you!" });
+  assert.equal(calls[3].idempotencyKey, "reply-1");
+  assert.equal(calls[4].body, undefined);
+  assert.deepEqual(calls[6].body, { handled: true });
+  assert.deepEqual(calls[7].body, { postId: "1789", handled: true });
+  assert.deepEqual(calls[9].body, { accountId: "account-1" });
+  assert.equal(list.data[0].capabilities.canReply, true);
+  assert.equal(list.meta.failedAccounts[0].code, "MISSING_PERMISSION");
+  assert.equal(posts.data[0].pendingCount, 3);
+  assert.equal(summary.data.accounts[0].syncError.code, "PROVIDER_ERROR");
+  assert.equal(reply.data.reply.id, "comment-2");
+  assert.equal(hidden.data.isHidden, true);
+  assert.equal(shown.data.isHidden, false);
+  assert.equal(handled.data.status, "handled");
+  assert.deepEqual(postHandled.data, { ids: ["comment-1"], count: 1 });
+  assert.equal(deleted.success, true);
+  assert.equal(sync.data.newComments, 2);
+});
+
+test("comment inputs are validated and ACTION_NOT_SUPPORTED is surfaced", async () => {
+  const { client, calls } = inboxTestClient(() =>
+    Response.json(
+      {
+        error: {
+          code: "ACTION_NOT_SUPPORTED",
+          message: "This comment cannot be hidden.",
+        },
+      },
+      { status: 422 },
+    ),
+  );
+
+  await assert.rejects(() =>
+    client.replyToInboxComment("comment-1", { message: "" }),
+  );
+  await assert.rejects(() => client.deleteInboxComment(""));
+  await assert.rejects(() =>
+    client.setInboxPostCommentsHandled({ postId: "1789", handled: false }),
+  );
+  await assert.rejects(() => client.listInboxComments({ platform: "threads" }));
+  await assert.rejects(() => client.syncInboxComments(""));
+  assert.equal(calls.length, 0);
+
+  await assert.rejects(
+    () => client.hideInboxComment("comment-1"),
+    (error) => error.code === "ACTION_NOT_SUPPORTED" && error.status === 422,
+  );
+});
+
+test("webhook event types include inbox events with typed data", () => {
+  for (const type of ["message.received", "message.sent", "comment.received"]) {
+    assert.ok(WEBHOOK_EVENT_TYPES.includes(type));
+  }
+  const envelope = webhookEventEnvelopeSchema.parse({
+    id: "evt_1",
+    type: "message.received",
+    apiVersion: "2026-09-01",
+    createdAt: "2026-12-20T10:00:00.000Z",
+    organizationId: "org_1",
+    profileId: null,
+    data: {
+      messageId: "message-1",
+      conversationId: "conversation-1",
+      accountId: "account-1",
+      platform: "bluesky",
+      platformMessageId: null,
+      direction: "inbound",
+      source: "webhook",
+      participant: { id: "did:plc:1", username: "fan", name: null },
+      text: "Hello",
+      attachments: [{ type: "image", url: "https://cdn.example/a.jpg" }],
+      postbackPayload: null,
+      quickReplyPayload: null,
+      createdAt: "2026-12-20T10:00:00.000Z",
+    },
+  });
+  const message = messageWebhookDataSchema.parse(envelope.data);
+  assert.equal(message.platform, "bluesky");
+  assert.equal(message.attachments[0].type, "image");
+
+  const comment = commentReceivedWebhookDataSchema.parse({
+    comment: inboxCommentFixture(),
+  });
+  assert.equal(comment.comment.author.username, "fan");
 });

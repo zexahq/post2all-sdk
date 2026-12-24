@@ -4,10 +4,10 @@ Open-source TypeScript SDK and CLI for the [post2all](https://www.post2all.com) 
 
 ## Packages
 
-| Package                           | Description                                                                      |
-| --------------------------------- | -------------------------------------------------------------------------------- |
-| [`@post2all/sdk`](./packages/sdk) | TypeScript SDK — typed client for account connections, publishing, and analytics |
-| [`@post2all/cli`](./packages/cli) | CLI tool — connect accounts and manage posts/analytics from terminal             |
+| Package                           | Description                                                                                    |
+| --------------------------------- | ---------------------------------------------------------------------------------------------- |
+| [`@post2all/sdk`](./packages/sdk) | TypeScript SDK — typed client for account connections, publishing, analytics, DMs and comments |
+| [`@post2all/cli`](./packages/cli) | CLI tool — connect accounts, manage posts and analytics, and answer DMs and comments           |
 
 ## Quick start
 
