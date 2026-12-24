@@ -345,6 +345,27 @@ Creating on a post that already has an automation updates it and returns `create
 
 For every post of the account, including posts published later or outside post2all, pass `scope: "account"` without `platformPostId`. It needs keywords (`instagramCommentHookMatchMode: "any"` is refused), an account can hold up to 25, and `excludedPostIds` leaves up to 50 posts out (`updateCommentAutomation(id, { excludedPostIds })` replaces the list). A post's own automation is checked first; among automations on all posts the oldest matching one replies. Each person gets the DM once per post. Responses carry `scope` and `excludedPosts`; `post` fields are null for `scope: "account"`. Filter with `listCommentAutomations({ scope: "account" })`.
 
+### Tap first and followers only
+
+By default the DM goes out right away (`instagramCommentHookDeliveryMode: "direct"`). With `"tap_to_unlock"` the person first gets a short opening message with one button, and the DM follows when they tap it or reply. To send the DM only to followers, set `instagramCommentHookFollowGateEnabled: true`. That is enough: without a delivery mode the API uses `tap_to_unlock`.
+
+```ts
+await client.updateCommentAutomation(automation.id, {
+  settings: {
+    instagramCommentHookFollowGateEnabled: true,
+    instagramCommentHookLinkUrl: "https://example.com/guide", // optional button under the DM
+  },
+});
+```
+
+- Every text has a default, so the other fields are optional: `instagramCommentHookOpeningMessage` and `instagramCommentHookNotFollowingMessage` (up to 640 characters), `instagramCommentHookOpeningButtonLabel`, `instagramCommentHookRetryButtonLabel` and `instagramCommentHookLinkButtonLabel` (up to 20). Responses return `null` for a text that uses its default. On a comment automation, send `null` (or an empty string) for a text or label to go back to the default, and `instagramCommentHookLinkUrl: null` to remove the link. On update, a field you leave out keeps its value. Other settings refuse `null`.
+- `instagramCommentHookFollowGateMode` is `lenient` (the default: the DM is sent anyway after two failed checks or when Instagram cannot confirm) or `strict` (only after Instagram confirms the follow).
+- `instagramCommentHookLinkUrl` must be an https link. It works only with `tap_to_unlock` and needs a DM message. A DM message over 640 characters gets the link added as text instead of a button.
+- The follower check with an explicit `direct` is refused with `INVALID_REQUEST`. To go back to `direct` while the check is on, send `instagramCommentHookFollowGateEnabled: false` in the same update.
+- The same nine fields work on Instagram post target settings when you create a post with a comment hook.
+
+`automation.stats` adds `tapped7d`, `unlocked7d`, `followGatePassed7d` and `followGateFailed7d`. Each delivery has `unlock`: `null` for `direct`, otherwise `{ state, tapped, linkSent, followGateResult, error }`. `state` is `awaiting_tap`, `awaiting_follow`, `completed` or `expired`; `followGateResult` is `passed`, `failed`, `unverified` or `null`. Responses from an API without these fields parse as `direct`, with zero counts and `unlock: null`.
+
 `status` is `on`, `paused`, `needs_attention` (post2all paused it; see `pausedReason`), or `waiting`. Instagram accepts one private reply per comment and only within 7 days of the comment, so only new comments are answered.
 
 ## Inbox and Engagement (DMs and comments)

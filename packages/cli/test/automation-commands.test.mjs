@@ -349,3 +349,122 @@ test("automation list --scope and update --no-excluded-posts", async () => {
     );
   });
 });
+
+test("automation create --followers-only sends the follower check and leaves the mode to the API", async () => {
+  await withStubApi(async (baseUrl, requests) => {
+    await cli(baseUrl, [
+      "automation",
+      "create",
+      "--account",
+      "account-1",
+      "--post-id",
+      "17890000000000002",
+      "--keyword",
+      "guide",
+      "--dm",
+      "Here you go",
+      "--followers-only",
+      "--json",
+    ]);
+    assert.deepEqual(requests[0].body.settings, {
+      instagramCommentHookKeywords: ["guide"],
+      instagramCommentHookReplyMessage: "Here you go",
+      instagramCommentHookDmEnabled: true,
+      instagramCommentHookFollowGateEnabled: true,
+    });
+  });
+});
+
+test("automation tap first flags map to the delivery settings", async () => {
+  await withStubApi(async (baseUrl, requests) => {
+    await cli(baseUrl, [
+      "automation",
+      "update",
+      "automation-1",
+      "--tap-first",
+      "--follow-check",
+      "strict",
+      "--opening-message",
+      "Tap to get it",
+      "--opening-button",
+      "Send it",
+      "--not-following-message",
+      "Follow first",
+      "--retry-button",
+      "Done",
+      "--link",
+      "https://example.com/guide",
+      "--link-button",
+      "Open",
+      "--json",
+    ]);
+    assert.deepEqual(requests[0].body, {
+      settings: {
+        instagramCommentHookDeliveryMode: "tap_to_unlock",
+        instagramCommentHookFollowGateMode: "strict",
+        instagramCommentHookOpeningMessage: "Tap to get it",
+        instagramCommentHookOpeningButtonLabel: "Send it",
+        instagramCommentHookNotFollowingMessage: "Follow first",
+        instagramCommentHookRetryButtonLabel: "Done",
+        instagramCommentHookLinkUrl: "https://example.com/guide",
+        instagramCommentHookLinkButtonLabel: "Open",
+      },
+    });
+
+    await cli(baseUrl, [
+      "automation",
+      "update",
+      "automation-1",
+      "--no-tap-first",
+      "--no-followers-only",
+      "--json",
+    ]);
+    assert.deepEqual(requests[1].body, {
+      settings: {
+        instagramCommentHookDeliveryMode: "direct",
+        instagramCommentHookFollowGateEnabled: false,
+      },
+    });
+
+    await assert.rejects(() =>
+      cli(baseUrl, [
+        "automation",
+        "update",
+        "automation-1",
+        "--followers-only",
+        "--no-tap-first",
+      ]),
+    );
+    await assert.rejects(() =>
+      cli(baseUrl, [
+        "automation",
+        "update",
+        "automation-1",
+        "--follow-check",
+        "loose",
+      ]),
+    );
+    assert.equal(requests.length, 2);
+  });
+});
+
+test("automation update --no-link and empty texts send null", async () => {
+  await withStubApi(async (baseUrl, requests) => {
+    await cli(baseUrl, [
+      "automation",
+      "update",
+      "automation-1",
+      "--no-link",
+      "--opening-message",
+      "",
+      "--json",
+    ]);
+    assert.equal(requests[0].method, "PATCH");
+    assert.deepEqual(requests[0].body, {
+      settings: {
+        instagramCommentHookOpeningMessage: null,
+        instagramCommentHookLinkUrl: null,
+      },
+    });
+  });
+});

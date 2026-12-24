@@ -1639,6 +1639,15 @@ export const COMMENT_AUTOMATION_SETTINGS_KEYS = [
   "instagramCommentHookDmEnabled",
   "instagramCommentHookPublicReplyEnabled",
   "instagramCommentHookPublicReplyMessage",
+  "instagramCommentHookDeliveryMode",
+  "instagramCommentHookOpeningMessage",
+  "instagramCommentHookOpeningButtonLabel",
+  "instagramCommentHookFollowGateEnabled",
+  "instagramCommentHookFollowGateMode",
+  "instagramCommentHookNotFollowingMessage",
+  "instagramCommentHookRetryButtonLabel",
+  "instagramCommentHookLinkUrl",
+  "instagramCommentHookLinkButtonLabel",
 ] as const;
 export type CommentAutomationSettingsKey =
   (typeof COMMENT_AUTOMATION_SETTINGS_KEYS)[number];
@@ -1657,10 +1666,40 @@ export function getCommentAutomationCapability(
   };
 }
 
-export type CommentAutomationSettingsInput = Pick<
-  InstagramSettings,
-  CommentAutomationSettingsKey
->;
+/**
+ * Optional texts, button labels and the link. On a comment automation `null` or a blank string
+ * clears them: no link, or back to the default text. On update, a key left out keeps its value.
+ */
+export const COMMENT_AUTOMATION_CLEARABLE_SETTINGS_KEYS = [
+  "instagramCommentHookOpeningMessage",
+  "instagramCommentHookOpeningButtonLabel",
+  "instagramCommentHookNotFollowingMessage",
+  "instagramCommentHookRetryButtonLabel",
+  "instagramCommentHookLinkUrl",
+  "instagramCommentHookLinkButtonLabel",
+] as const;
+type CommentAutomationClearableSettingsKey =
+  (typeof COMMENT_AUTOMATION_CLEARABLE_SETTINGS_KEYS)[number];
+
+export type CommentAutomationSettingsInput = Omit<
+  Pick<InstagramSettings, CommentAutomationSettingsKey>,
+  CommentAutomationClearableSettingsKey
+> & {
+  [K in CommentAutomationClearableSettingsKey]?: InstagramSettings[K] | null;
+};
+
+const commentAutomationClearableKeys: ReadonlySet<string> = new Set(
+  COMMENT_AUTOMATION_CLEARABLE_SETTINGS_KEYS,
+);
+
+/** The generated field schema, also taking `null`; a blank string becomes `null`. */
+function clearableSetting(schema: z.ZodTypeAny): z.ZodTypeAny {
+  return z.preprocess(
+    (value) =>
+      typeof value === "string" && value.trim() === "" ? null : value,
+    schema.nullable(),
+  );
+}
 
 const instagramContractFields = PUBLIC_PUBLISHING_CONTRACT.platforms.instagram
   .capability.fields as Record<string, GeneratedField>;
@@ -1672,7 +1711,13 @@ export const commentAutomationSettingsInputSchema = z
       COMMENT_AUTOMATION_SETTINGS_KEYS.map((key) => {
         const config = instagramContractFields[key];
         if (!config) throw new Error(`Generated contract is missing ${key}`);
-        return [key, buildGeneratedFieldSchema(key, config)];
+        const schema = buildGeneratedFieldSchema(key, config);
+        return [
+          key,
+          commentAutomationClearableKeys.has(key)
+            ? clearableSetting(schema)
+            : schema,
+        ];
       }),
     ),
   )
@@ -1784,6 +1829,23 @@ export const commentAutomationSettingsSchema = z.object({
   instagramCommentHookDmEnabled: z.boolean(),
   instagramCommentHookPublicReplyEnabled: z.boolean(),
   instagramCommentHookPublicReplyMessage: z.string().nullable(),
+  /**
+   * `direct` sends the DM right away. `tap_to_unlock` sends an opening message with a button
+   * first, and the DM after the person taps. Older APIs leave these fields out; they parse as
+   * `direct` with no follower check.
+   */
+  instagramCommentHookDeliveryMode: z.string().default("direct"),
+  /** Texts and button labels: null means the default text is sent. */
+  instagramCommentHookOpeningMessage: z.string().nullable().default(null),
+  instagramCommentHookOpeningButtonLabel: z.string().nullable().default(null),
+  /** Send the DM only to people who follow the account. */
+  instagramCommentHookFollowGateEnabled: z.boolean().default(false),
+  /** `lenient` sends anyway when Instagram cannot confirm; `strict` only after it confirms. */
+  instagramCommentHookFollowGateMode: z.string().default("lenient"),
+  instagramCommentHookNotFollowingMessage: z.string().nullable().default(null),
+  instagramCommentHookRetryButtonLabel: z.string().nullable().default(null),
+  instagramCommentHookLinkUrl: z.string().nullable().default(null),
+  instagramCommentHookLinkButtonLabel: z.string().nullable().default(null),
 });
 
 export const commentAutomationExcludedPostSchema = z.object({
@@ -1829,10 +1891,28 @@ export const commentAutomationSchema = z.object({
     sent7d: z.number(),
     failed7d: z.number(),
     skipped7d: z.number(),
+    /** `tap_to_unlock`: people who tapped the button or replied in the last 7 days. */
+    tapped7d: z.number().default(0),
+    /** `tap_to_unlock`: DMs sent after a tap in the last 7 days. */
+    unlocked7d: z.number().default(0),
+    followGatePassed7d: z.number().default(0),
+    /** People still not following after a check. */
+    followGateFailed7d: z.number().default(0),
     lastDeliveryAt: z.string().nullable(),
   }),
   createdAt: z.string(),
   updatedAt: z.string(),
+});
+
+/** What happened after the opening message of a `tap_to_unlock` automation. */
+export const commentAutomationUnlockSchema = z.object({
+  /** `awaiting_tap`, `awaiting_follow`, `completed`, or `expired`. */
+  state: z.string(),
+  tapped: z.boolean(),
+  linkSent: z.boolean(),
+  /** `passed`, `failed`, `unverified`, or null when no follower check ran. */
+  followGateResult: z.string().nullable(),
+  error: z.string().nullable(),
 });
 
 export const commentAutomationDeliverySchema = z.object({
@@ -1847,6 +1927,8 @@ export const commentAutomationDeliverySchema = z.object({
   dmSent: z.boolean(),
   publicReplySent: z.boolean(),
   publicReplyError: z.string().nullable(),
+  /** Null for `direct` automations and on older APIs. */
+  unlock: commentAutomationUnlockSchema.nullable().default(null),
   createdAt: z.string(),
 });
 
@@ -1886,6 +1968,9 @@ export type CommentAutomationExcludedPost = z.infer<
   typeof commentAutomationExcludedPostSchema
 >;
 export type CommentAutomation = z.infer<typeof commentAutomationSchema>;
+export type CommentAutomationUnlock = z.infer<
+  typeof commentAutomationUnlockSchema
+>;
 export type CommentAutomationDelivery = z.infer<
   typeof commentAutomationDeliverySchema
 >;

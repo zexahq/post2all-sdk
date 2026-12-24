@@ -7,6 +7,7 @@ import {
   Post2allClient,
   WEBHOOK_EVENT_TYPES,
   commentReceivedWebhookDataSchema,
+  instagramSettingsSchema,
   messageWebhookDataSchema,
   messagingWindowExpiredAt,
   postMediaInputSchema,
@@ -1856,4 +1857,197 @@ test("webhook event types include inbox events with typed data", () => {
     comment: inboxCommentFixture(),
   });
   assert.equal(comment.comment.author.username, "fan");
+});
+
+test("comment automation tap first and followers only: inputs, responses, older APIs", async () => {
+  const bodies = [];
+  const unlock = {
+    state: "awaiting_follow",
+    tapped: true,
+    linkSent: false,
+    followGateResult: "failed",
+    error: null,
+  };
+  const client = new Post2allClient({
+    apiKey: "amp_test",
+    baseUrl: "https://example.test/api/v1",
+    fetchImplementation: async (url, init) => {
+      if (init?.body) bodies.push(JSON.parse(init.body));
+      if (String(url).includes("/deliveries")) {
+        const delivery = {
+          id: "delivery-1",
+          commentId: "comment-1",
+          commenterUsername: "fan",
+          commentText: "guide",
+          status: "sent",
+          error: null,
+          dmSent: false,
+          publicReplySent: false,
+          publicReplyError: null,
+          createdAt: "2026-12-24T00:00:00.000Z",
+        };
+        return Response.json({
+          deliveries: [{ ...delivery, unlock }, delivery],
+          pagination: { hasMore: false, nextCursor: null },
+        });
+      }
+      if (init?.method === "PATCH") {
+        // An API from before these settings existed.
+        return Response.json({
+          automation: commentAutomationFixture(),
+          warnings: [],
+        });
+      }
+      const fixture = commentAutomationFixture();
+      return Response.json(
+        {
+          automation: {
+            ...fixture,
+            settings: {
+              ...fixture.settings,
+              instagramCommentHookDeliveryMode: "tap_to_unlock",
+              instagramCommentHookOpeningMessage: null,
+              instagramCommentHookOpeningButtonLabel: null,
+              instagramCommentHookFollowGateEnabled: true,
+              instagramCommentHookFollowGateMode: "strict",
+              instagramCommentHookNotFollowingMessage: "Follow first",
+              instagramCommentHookRetryButtonLabel: null,
+              instagramCommentHookLinkUrl: "https://example.com/guide",
+              instagramCommentHookLinkButtonLabel: null,
+            },
+            stats: {
+              ...fixture.stats,
+              tapped7d: 5,
+              unlocked7d: 3,
+              followGatePassed7d: 3,
+              followGateFailed7d: 2,
+            },
+          },
+          warnings: [],
+          created: true,
+        },
+        { status: 201 },
+      );
+    },
+  });
+
+  const settings = {
+    instagramCommentHookKeywords: ["guide"],
+    instagramCommentHookReplyMessage: "Here you go",
+    instagramCommentHookFollowGateEnabled: true,
+    instagramCommentHookFollowGateMode: "strict",
+    instagramCommentHookNotFollowingMessage: "Follow first",
+    instagramCommentHookLinkUrl: "https://example.com/guide",
+  };
+  const created = await client.createCommentAutomation({
+    accountId: "account-1",
+    platformPostId: "17890000000000001",
+    settings,
+  });
+  assert.deepEqual(bodies[0].settings, settings);
+  assert.equal(
+    created.automation.settings.instagramCommentHookDeliveryMode,
+    "tap_to_unlock",
+  );
+  assert.equal(
+    created.automation.settings.instagramCommentHookOpeningMessage,
+    null,
+  );
+  assert.equal(created.automation.stats.followGateFailed7d, 2);
+
+  const older = await client.updateCommentAutomation("automation-1", {
+    settings: {
+      instagramCommentHookDeliveryMode: "tap_to_unlock",
+      instagramCommentHookOpeningButtonLabel: "Send it",
+    },
+  });
+  assert.deepEqual(bodies[1].settings, {
+    instagramCommentHookDeliveryMode: "tap_to_unlock",
+    instagramCommentHookOpeningButtonLabel: "Send it",
+  });
+  assert.equal(
+    older.automation.settings.instagramCommentHookDeliveryMode,
+    "direct",
+  );
+  assert.equal(
+    older.automation.settings.instagramCommentHookFollowGateEnabled,
+    false,
+  );
+  assert.equal(older.automation.settings.instagramCommentHookLinkUrl, null);
+  assert.equal(older.automation.stats.tapped7d, 0);
+
+  const { deliveries } =
+    await client.listCommentAutomationDeliveries("automation-1");
+  assert.deepEqual(deliveries[0].unlock, unlock);
+  assert.equal(deliveries[1].unlock, null);
+
+  for (const invalid of [
+    { instagramCommentHookDeliveryMode: "later" },
+    { instagramCommentHookFollowGateMode: "loose" },
+    { instagramCommentHookOpeningButtonLabel: "x".repeat(21) },
+    { instagramCommentHookOpeningMessage: "x".repeat(641) },
+    { instagramCommentHookLinkUrl: "not a url" },
+  ]) {
+    await assert.rejects(() =>
+      client.updateCommentAutomation("automation-1", { settings: invalid }),
+    );
+  }
+  assert.equal(bodies.length, 2);
+
+  // The same fields are accepted on Instagram post target settings.
+  assert.equal(
+    instagramSettingsSchema.safeParse({
+      instagramCommentHookEnabled: true,
+      instagramCommentHookFollowGateEnabled: true,
+      instagramCommentHookLinkUrl: "https://example.com/guide",
+    }).success,
+    true,
+  );
+});
+
+test("comment automation settings send null to clear the link and texts", async () => {
+  const requests = [];
+  const client = new Post2allClient({
+    apiKey: "amp_test",
+    baseUrl: "https://example.test/api/v1",
+    fetchImplementation: async (_url, init) => {
+      requests.push({ method: init?.method, body: JSON.parse(init.body) });
+      return Response.json({
+        automation: commentAutomationFixture(),
+        warnings: [],
+      });
+    },
+  });
+
+  await client.updateCommentAutomation("automation-1", {
+    settings: {
+      instagramCommentHookLinkUrl: null,
+      instagramCommentHookOpeningMessage: null,
+      instagramCommentHookOpeningButtonLabel: "  ",
+      instagramCommentHookNotFollowingMessage: "",
+      instagramCommentHookRetryButtonLabel: "Done",
+    },
+  });
+  assert.equal(requests[0].method, "PATCH");
+  assert.deepEqual(requests[0].body, {
+    settings: {
+      instagramCommentHookLinkUrl: null,
+      instagramCommentHookOpeningMessage: null,
+      instagramCommentHookOpeningButtonLabel: null,
+      instagramCommentHookNotFollowingMessage: null,
+      instagramCommentHookRetryButtonLabel: "Done",
+    },
+  });
+
+  // Other fields still refuse null.
+  for (const invalid of [
+    { instagramCommentHookReplyMessage: null },
+    { instagramCommentHookDeliveryMode: null },
+    { instagramCommentHookFollowGateEnabled: null },
+  ]) {
+    await assert.rejects(() =>
+      client.updateCommentAutomation("automation-1", { settings: invalid }),
+    );
+  }
+  assert.equal(requests.length, 1);
 });

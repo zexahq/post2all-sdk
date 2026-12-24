@@ -325,6 +325,20 @@ post2all automation update <automationId> --no-excluded-posts
 
 `--all-posts` answers comments on every feed post, carousel and Reel of the account, old and new. It needs keywords, an account can hold up to 25, and `--exclude-post` leaves up to 50 posts out (on `update` it replaces the list). A post's own automation is checked first; among automations on all posts the oldest matching one replies. Each person gets the DM once per post.
 
+Tap first and followers only:
+
+```bash
+# Send the DM only to people who follow the account
+post2all automation create --account acc_instagram_123 --post-id 17912345678901234 \
+  --keyword guide --dm "Here is the guide." --followers-only
+
+# Opening message with a button first, then the DM with a link button
+post2all automation update <automationId> --tap-first --link https://example.com/guide
+post2all automation update <automationId> --no-followers-only --no-tap-first   # back to a direct DM
+```
+
+`--tap-first` sends an opening message with one button, and the DM follows when the person taps it or replies. `--followers-only` checks that the person follows the account first; it uses tap first on its own, so you do not need both flags. `--follow-check strict` sends only after Instagram confirms the follow; the default `lenient` sends anyway after two failed checks or when Instagram cannot confirm. Every text has a default. Change them with `--opening-message`, `--opening-button`, `--not-following-message`, `--retry-button` and `--link-button` (messages up to 640 characters, button labels up to 20). `--link` adds an https link as a button under the DM; it needs tap first and a DM message. `--no-link` removes it. Pass an empty string to a text or label flag, such as `--opening-message ""`, to go back to its default. `--followers-only` with `--no-tap-first` is refused. `automation get` shows taps, unlocks and follower check counts for the last 7 days, and the deliveries table has an `unlock` column.
+
 `--post-id` takes the Instagram post id directly; `--post-url` is resolved by paging the account's post listing back about two years. Settings flags map to the `instagramCommentHook*` fields (`--keyword`, `--exclude`, `--match-mode any|keywords`, `--match-type`, `--dm`/`--no-dm`, `--public-reply`/`--no-public-reply`); the API validates them. Instagram allows one DM per comment, within 7 days of the comment.
 
 ## Inbox and Engagement (DMs and comments)

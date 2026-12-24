@@ -152,6 +152,15 @@ type AutomationSettingsOptions = {
   exclude?: string[];
   dm?: string | boolean;
   publicReply?: string | boolean;
+  tapFirst?: boolean;
+  followersOnly?: boolean;
+  followCheck?: string;
+  openingMessage?: string;
+  openingButton?: string;
+  notFollowingMessage?: string;
+  retryButton?: string;
+  link?: string | boolean;
+  linkButton?: string;
 };
 type AutomationCreateOptions = AutomationSettingsOptions & {
   account: string;
@@ -1792,6 +1801,44 @@ function automationSettings(
   } else if (options.publicReply === false) {
     settings.instagramCommentHookPublicReplyEnabled = false;
   }
+  if (options.followersOnly && options.tapFirst === false) {
+    throw new Error(
+      "--followers-only needs tap first. Drop --no-tap-first, or add --no-followers-only.",
+    );
+  }
+  // --followers-only alone is enough: the API then uses tap_to_unlock.
+  if (options.tapFirst !== undefined) {
+    settings.instagramCommentHookDeliveryMode = options.tapFirst
+      ? "tap_to_unlock"
+      : "direct";
+  }
+  if (options.followersOnly !== undefined) {
+    settings.instagramCommentHookFollowGateEnabled = options.followersOnly;
+  }
+  if (options.followCheck !== undefined) {
+    settings.instagramCommentHookFollowGateMode = options.followCheck;
+  }
+  if (options.openingMessage !== undefined) {
+    settings.instagramCommentHookOpeningMessage = options.openingMessage;
+  }
+  if (options.openingButton !== undefined) {
+    settings.instagramCommentHookOpeningButtonLabel = options.openingButton;
+  }
+  if (options.notFollowingMessage !== undefined) {
+    settings.instagramCommentHookNotFollowingMessage =
+      options.notFollowingMessage;
+  }
+  if (options.retryButton !== undefined) {
+    settings.instagramCommentHookRetryButtonLabel = options.retryButton;
+  }
+  if (typeof options.link === "string") {
+    settings.instagramCommentHookLinkUrl = options.link;
+  } else if (options.link === false) {
+    settings.instagramCommentHookLinkUrl = null;
+  }
+  if (options.linkButton !== undefined) {
+    settings.instagramCommentHookLinkButtonLabel = options.linkButton;
+  }
   return settings as CommentAutomationSettingsInput;
 }
 
@@ -1815,7 +1862,40 @@ function addAutomationSettingsOptions(command: Command): Command {
     .option("--dm <message>", "Private DM sent to the commenter")
     .option("--no-dm", "Do not send a DM (public reply only)")
     .option("--public-reply <message>", "Public reply posted under the comment")
-    .option("--no-public-reply", "Turn the public reply off");
+    .option("--no-public-reply", "Turn the public reply off")
+    .option(
+      "--tap-first",
+      "Send an opening message with a button first; the DM follows when the person taps",
+    )
+    .option("--no-tap-first", "Send the DM right away (the default)")
+    .option(
+      "--followers-only",
+      "Send the DM only to people who follow the account (uses tap first)",
+    )
+    .option("--no-followers-only", "Turn the follower check off")
+    .option(
+      "--follow-check <mode>",
+      "lenient (default: sends anyway when Instagram cannot confirm) or strict",
+    )
+    .option(
+      "--opening-message <text>",
+      'Tap first: the opening message. "" goes back to the default, as for the other texts and labels',
+    )
+    .option("--opening-button <label>", "Tap first: the button label")
+    .option(
+      "--not-following-message <text>",
+      "Followers only: message for people who do not follow yet",
+    )
+    .option(
+      "--retry-button <label>",
+      "Followers only: label of the check-again button",
+    )
+    .option(
+      "--link <url>",
+      "Tap first: https link sent as a button under the DM",
+    )
+    .option("--no-link", "Remove the link")
+    .option("--link-button <label>", "Tap first: label of the link button");
 }
 
 function normalizePostUrl(url: string): string {
@@ -2008,6 +2088,14 @@ automationCommand
       if (settings.instagramCommentHookDmEnabled) {
         console.log(`DM: ${settings.instagramCommentHookReplyMessage}`);
       }
+      if (settings.instagramCommentHookDeliveryMode === "tap_to_unlock") {
+        console.log(
+          `Delivery: tap first${settings.instagramCommentHookFollowGateEnabled ? `, followers only (${settings.instagramCommentHookFollowGateMode})` : ""}${settings.instagramCommentHookLinkUrl ? `, link ${settings.instagramCommentHookLinkUrl}` : ""}`,
+        );
+        console.log(
+          `Last 7 days: ${automation.stats.tapped7d} tapped, ${automation.stats.unlocked7d} unlocked${settings.instagramCommentHookFollowGateEnabled ? `, follower check ${automation.stats.followGatePassed7d} passed, ${automation.stats.followGateFailed7d} failed` : ""}`,
+        );
+      }
       if (settings.instagramCommentHookPublicReplyEnabled) {
         console.log(
           `Public reply: ${settings.instagramCommentHookPublicReplyMessage ?? ""}`,
@@ -2040,7 +2128,12 @@ function deliveryRows(
     status: delivery.status,
     dm: delivery.dmSent ? "sent" : "—",
     publicReply: delivery.publicReplySent ? "sent" : "—",
-    error: delivery.error ?? delivery.publicReplyError ?? "",
+    unlock: delivery.unlock?.state ?? "—",
+    error:
+      delivery.error ??
+      delivery.publicReplyError ??
+      delivery.unlock?.error ??
+      "",
   }));
 }
 
